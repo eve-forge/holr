@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="holr-build" content="{{BUILD_ID}}">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a1017">
+  <title>HOLR · Карты EVE Online</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/bootstrap.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="/" class="brand" aria-label="HOLR">
+      <span class="brand-mark" aria-hidden="true">◈</span><span>HOLR</span>
+    </a>
+    <div id="map-actions" class="toolbar-actions" hidden>
+      <h1 id="map-name" class="truncate"></h1>
+      <time id="tq-start" hidden></time>
+      <button id="access-button" class="button quiet toolbar-icon" type="button" aria-label="Доступ" title="Доступ" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="8" cy="8" r="5"/><path d="M12 12l9 9m-6-6 3-3m0 6 3-3"/></svg></button>
+      <button id="activity-button" class="button quiet toolbar-icon" type="button" aria-label="Активность" title="Топ активности"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20v-7m8 7V4m8 16V9"/></svg></button>
+      <button id="audit-button" class="button quiet toolbar-icon" type="button" aria-label="Журнал действий" title="Журнал действий" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11"/></svg></button>
+      <button id="deleted-systems" class="button quiet toolbar-icon" type="button" aria-label="Удалённые" title="Журнал удалённых систем" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
+    </div>
+    <div class="account">
+      <button id="language-switch" class="button quiet" type="button" aria-label="Switch language" title="Switch language" hidden>RU</button>
+      <span id="mode" class="mode" hidden></span>
+      <div id="character-nav" role="group" aria-label="Мои персонажи" hidden>
+        <button id="characters-prev" class="button quiet" type="button" aria-label="Предыдущие персонажи" aria-controls="character-strip" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <div id="character-strip"></div>
+        <button id="characters-next" class="button quiet" type="button" aria-label="Следующие персонажи" aria-controls="character-strip" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+        </button>
+      </div>
+      <button id="online-characters" class="button quiet" type="button" aria-label="Только в игре" aria-pressed="false" hidden><i class="status live"></i><b></b></button>
+      <button id="account-button" class="button quiet" type="button" aria-label="Персонажи" title="Персонажи" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2"/></svg><span>Персонажи</span></button>
+    </div>
+  </header>
+
+  <main id="login" class="login" hidden>
+    <div class="login-card">
+      <div class="brand-mark large" aria-hidden="true">◈</div>
+      <h1>Карты червоточин</h1>
+      <p>Создавайте карты, отмечайте выходы и делитесь разведданными с группой.</p>
+      <p>После входа через EVE пилот появится на ваших картах. Вы сможете задавать ему пункт назначения.</p>
+      <a href="/auth/eve" class="sso-link">
+        <img src="https://web.ccpgamescdn.com/eveonlineassets/developers/eve-sso-login-black-large.png" alt="Войти через EVE Online">
+      </a>
+    </div>
+  </main>
+
+  <main id="workspace" class="workspace" hidden>
+    <aside class="sidebar" aria-label="Карты и маршруты">
+      <section class="sidebar-section map-picker" aria-label="Карты">
+        <div class="map-switch">
+          <select id="maps" aria-label="Выбрать карту"></select>
+          <span id="invite-count" hidden></span>
+          <button id="map-settings-button" class="icon-button" hidden type="button" aria-label="Настройки карты" title="Настройки карты" aria-haspopup="dialog">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.5 2h3l.6 2.3 1.9.8 2-1.2 2.1 2.1-1.2 2 .8 1.9 2.3.6v3l-2.3.6-.8 1.9 1.2 2-2.1 2.1-2-1.2-1.9.8-.6 2.3h-3l-.6-2.3-1.9-.8-2 1.2L3.9 18l1.2-2-.8-1.9-2.3-.6v-3l2.3-.6.8-1.9-1.2-2L6 3.9l2 1.2 1.9-.8Z"/><circle cx="12" cy="12" r="3.3"/></svg>
+          </button>
+          <button id="new-map" class="icon-button" type="button" title="Создать карту" aria-label="Создать карту">+</button>
+        </div>
+      </section>
+      <section class="sidebar-section system-index" id="index-card" hidden>
+        <div class="section-heading">
+          <h2><button class="section-toggle" type="button" aria-expanded="true" aria-controls="system-list">Цепочки</button></h2>
+          <button id="all-chains" class="button small" type="button" aria-pressed="true">Вся карта</button>
+        </div>
+        <nav id="system-list" class="system-list" aria-label="Закреплённые системы"></nav>
+      </section>
+      <section class="sidebar-section" id="isolated-card" hidden>
+        <div class="section-heading">
+          <h2><button class="section-toggle" type="button" aria-expanded="true" aria-controls="isolated-list">Изолированные</button></h2>
+        </div>
+        <nav id="isolated-list" class="system-list" aria-label="Изолированные цепочки"></nav>
+      </section>
+      <section class="sidebar-section" id="route-card" hidden>
+        <div class="section-heading">
+          <h2><button class="section-toggle" type="button" aria-expanded="true" aria-controls="routes-body">Маршруты</button></h2>
+          <button id="route-settings-button" type="button" class="icon-button" aria-label="Настройки маршрутов" title="Настройки маршрутов" popovertarget="route-settings">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>
+          </button>
+          <div id="route-settings" popover role="group" aria-label="Настройки маршрутов">
+            <label class="tracking-toggle"><input id="avoid-wormholes" type="checkbox">Избегать червоточин</label>
+            <small>Из W-space разрешён выход из чейна. В K-space — только гейты.</small>
+            <label class="tracking-toggle"><input id="include-thera" type="checkbox" checked>Выходы Thera · EvE-Scout</label>
+            <small>ПКМ по Safe или Short — задать маршрут в EVE.</small>
+          </div>
+          <button id="travel-ship" type="button" class="icon-button" aria-label="Выбрать корабль"></button>
+          <button id="new-common" class="icon-button" type="button" aria-label="Добавить общий маршрут" title="Добавить общий маршрут" hidden>+</button>
+        </div>
+        <div id="routes-body">
+          <div class="route-row route-head">
+            <span id="route-origin" class="truncate"></span>
+            <span class="route-safe" title="Минимум опасных систем (вне HS или Lawless), затем минимум Lawless и прыжков">Safe</span>
+            <span class="route-short" title="Минимум прыжков">Short</span>
+          </div>
+          <div id="route-output" class="route-output" role="group" aria-label="Общие маршруты" aria-live="polite"></div>
+          <div class="route-filters">
+            <select id="route-category" aria-label="Категория маршрутов">
+              <option value="custom">Свои</option>
+              <option value="blueloot">Blue Loot</option>
+              <option value="redloot">Red Loot</option>
+              <option value="thera">Thera</option>
+              <option value="turnur">Turnur</option>
+              <option value="ss_cleaning">Security Office</option>
+              <option value="trade_hubs">Trade Hubs</option>
+            </select>
+            <select id="route-band" aria-label="Безопасность системы назначения" title="Безопасность системы назначения" hidden>
+              <option value="all">Все</option>
+              <option value="high">HS</option>
+              <option value="low">LS</option>
+            </select>
+            <button id="new-destination" class="icon-button" type="button" aria-label="Добавить свою систему" title="Добавить свою систему">+</button>
+          </div>
+          <div id="personal-output" class="route-output" role="group" aria-label="Личные маршруты" aria-live="polite"></div>
+        </div>
+      </section>
+      <div id="route-preview" role="tooltip" hidden></div>
+    </aside>
+
+    <section class="map-workspace" aria-label="Карта систем">
+      <div class="map-view" id="map-view">
+        <canvas id="map-plane" aria-hidden="true"></canvas>
+        <canvas id="graph" tabindex="0" aria-label="Карта систем. Двойной клик по системе или связи открывает настройки, по пустому месту — добавление системы. Стрелки переключают системы. Shift+F10 открывает меню. Shift и перетаскивание выделяют рамкой. Delete удаляет выделенные системы. Ctrl+Z отменяет ваше последнее удаление."></canvas>
+        <div id="map-cards" aria-hidden="true"></div>
+        <div id="orbit-start" aria-hidden="true" hidden></div>
+        <div id="selection-box" class="selection-box" aria-hidden="true" hidden></div>
+        <div id="map-empty" class="map-empty" hidden><div aria-hidden="true">◎</div><h2>Начните с опорной системы</h2><p id="map-empty-text"></p><button id="empty-action" class="button primary" type="button"></button></div>
+        <div id="map-tools" class="map-tools" role="group" aria-label="Инструменты карты" hidden>
+          <div class="map-projection" role="group" aria-label="Камера">
+            <button id="zoom-in" type="button" title="Приблизить" aria-label="Приблизить">+</button>
+            <button id="zoom-out" type="button" title="Отдалить" aria-label="Отдалить">−</button>
+            <button id="fit" type="button" title="Вписать карту" aria-label="Вписать карту">◎</button>
+            <button id="camera-button" type="button" aria-label="Управление мышью" popovertarget="camera-settings">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg>
+            </button>
+            <button id="viewport-button" type="button" aria-label="Настройки отображения карты" title="Настройки отображения карты" popovertarget="viewport-settings">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.5 2h3l.6 2.3 1.9.8 2-1.2 2.1 2.1-1.2 2 .8 1.9 2.3.6v3l-2.3.6-.8 1.9 1.2 2-2.1 2.1-2-1.2-1.9.8-.6 2.3h-3l-.6-2.3-1.9-.8-2 1.2L3.9 18l1.2-2-.8-1.9-2.3-.6v-3l2.3-.6.8-1.9-1.2-2L6 3.9l2 1.2 1.9-.8Z"/><circle cx="12" cy="12" r="3.3"/></svg>
+            </button>
+          </div>
+          <div class="map-projection" role="group" aria-label="Вид карты">
+            <button id="map-2d" type="button" aria-pressed="true" title="Вид сверху">2D</button>
+            <button id="map-3d" type="button" aria-pressed="false" title="Перспектива">3D</button>
+          </div>
+          <div id="chain-layout" class="map-projection" role="group" aria-label="Расположение цепочек">
+            <button type="button" data-layout="radial" aria-label="Орбиты" title="Орбиты" aria-pressed="true">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="10" ry="6.5" transform="rotate(-35 12 12)"/></svg>
+            </button>
+            <button type="button" data-layout="down" aria-label="Дерево вниз" title="Дерево вниз" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 7v5M5 17v-5h14v5"/><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/></svg>
+            </button>
+            <button type="button" data-layout="up" aria-label="Дерево вверх" title="Дерево вверх" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 17v-5M5 7v5h14V7"/><rect x="9" y="17" width="6" height="5" rx="1"/><rect x="2" y="2" width="6" height="5" rx="1"/><rect x="16" y="2" width="6" height="5" rx="1"/></svg>
+            </button>
+            <button type="button" data-layout="right" aria-label="Дерево вправо" title="Дерево вправо" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 12h5M17 5h-5v14h5"/><rect x="2" y="9" width="5" height="6" rx="1"/><rect x="17" y="2" width="5" height="6" rx="1"/><rect x="17" y="16" width="5" height="6" rx="1"/></svg>
+            </button>
+            <button type="button" data-layout="left" aria-label="Дерево влево" title="Дерево влево" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 12h-5M7 5h5v14H7"/><rect x="17" y="9" width="5" height="6" rx="1"/><rect x="2" y="2" width="5" height="6" rx="1"/><rect x="2" y="16" width="5" height="6" rx="1"/></svg>
+            </button>
+            <button type="button" data-layout="manual" aria-label="Свободная раскладка" title="Свободная раскладка · тяните карточки по сетке. Позиции сохраняются только в этом браузере" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4"/></svg>
+            </button>
+            <button id="split-orbits" type="button" aria-label="Раздельные орбиты" aria-pressed="false" hidden>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <g class="compact-orbits"><circle cx="9" cy="12" r="7"/><circle cx="15" cy="12" r="7"/></g>
+                <g class="separate-orbits"><circle cx="6" cy="9" r="5"/><circle cx="18" cy="15" r="5"/></g>
+              </svg>
+            </button>
+          </div>
+          <button id="new-system" class="button primary" type="button" aria-label="Система" title="Добавить систему" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg><span>Система</span></button>
+          <form id="camera-settings" popover aria-label="Управление мышью"></form>
+          <div id="viewport-settings" popover role="group" aria-label="Настройки отображения карты">
+            <div class="viewport-control">
+              <label for="link-width">Толщина связей</label>
+              <input id="link-width" type="range" min="70" max="180" step="10" value="100">
+              <button type="button" id="reset-link-width" title="Сбросить толщину до 100%" aria-label="Сбросить толщину связей">100%</button>
+            </div>
+            <div class="viewport-control" id="orbit-spacing-control" hidden>
+              <label for="orbit-spacing" title="Расстояние между орбитами">Шаг орбит</label>
+              <input id="orbit-spacing" aria-label="Расстояние между орбитами" type="range" min="80" max="150" step="5" value="100">
+              <button type="button" id="reset-orbit-spacing" title="Сбросить расстояние до 100%" aria-label="Сбросить расстояние между орбитами">100%</button>
+            </div>
+            <fieldset id="palettes">
+              <legend>Палитра</legend>
+              <label><input type="radio" name="palette" value="holr" checked>HOLR</label>
+              <label title="Приглушённая тёмная палитра"><input type="radio" name="palette" value="graphite">Графит</label>
+              <label><input type="radio" name="palette" value="iris">Ирис</label>
+              <label><input type="radio" name="palette" value="taiga">Тайга</label>
+              <label><input type="radio" name="palette" value="ice">Лёд</label>
+              <label><input type="radio" name="palette" value="sand">Песок</label>
+            </fieldset>
+          </div>
+        </div>
+      </div>
+      <aside id="inspector" hidden class="inspector" aria-label="Детали выбранного объекта">
+        <div id="selection-heading" class="selection-heading"></div>
+        <div id="inspector-body"></div>
+      </aside>
+      <button id="toggle-inspector" class="icon-button drawer-handle" type="button" aria-controls="inspector" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M15 4v16"/><path class="chevron" d="M7.5 9l3 3-3 3"/></svg>
+      </button>
+    </section>
+  </main>
+
+  <div id="map-pilot-popup" class="map-pilot-popup" aria-label="Пилоты в системе" role="region" hidden></div>
+  <dialog id="dialog">
+    <div id="dialog-body">
+      <div id="map-settings">
+        <label class="tracking-toggle"><input type="checkbox" name="require_tracking">Обязательное отслеживание всех персонажей на карте</label>
+        <p class="form-error" role="alert" hidden></p>
+      </div>
+    </div>
+  </dialog>
+  <section id="link-settings" class="link-settings" role="dialog" aria-label="Настройки связи" hidden></section>
+  <div id="context-menu" class="context-menu" role="menu" aria-label="Действия на карте" hidden></div>
+  <div id="context-submenu" class="context-menu context-submenu" role="menu" aria-label="Статус системы" hidden></div>
+  <div id="update-notice" role="status" hidden>
+    <span>Доступна новая версия HOLR</span>
+    <button id="reload-app" class="button small primary" type="button">Обновить</button>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,27 @@
+services:
+  holr:
+    build: .
+    image: holr:latest
+    restart: unless-stopped
+    environment:
+      EVE_CLIENT_ID: ${EVE_CLIENT_ID:?EVE_CLIENT_ID required}
+      EVE_CLIENT_SECRET: ${EVE_CLIENT_SECRET:?EVE_CLIENT_SECRET required}
+      EVE_CALLBACK_URL: ${EVE_CALLBACK_URL:?EVE_CALLBACK_URL required}
+      HOLR_TOKEN_KEY: ${HOLR_TOKEN_KEY:?HOLR_TOKEN_KEY required}
+      HOLR_USER_AGENT: ${HOLR_USER_AGENT:-}
+    ports:
+      - "127.0.0.1:${HOLR_PORT:-3000}:3000"
+    volumes:
+      - holr-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "2"
+    security_opt: [no-new-privileges:true]
+volumes:
+  holr-data:
