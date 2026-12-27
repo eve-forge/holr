@@ -92,6 +92,22 @@ export function shipValues(speed, mass) {
   return { speed: au, mass_t: tonnes };
 }
 
+// Passage history uses whole tonnes. A unit suffix can be entered in either language.
+export function shipMass(value) {
+  const raw = String(value).trim().toLowerCase();
+  const unit = raw.match(/([mkмк]?)[tт]$/);
+  const digits = unit ? raw.slice(0, -unit[0].length).trim() : raw;
+  const number = unit?.[1] ? digits.replace(",", ".") : massNumberText(digits);
+  if (!/^\d+(\.\d+)?$/.test(number)) return null;
+  const tonnes = Number(number) * ({ m: 1e6, м: 1e6, k: 1e3, к: 1e3 }[unit?.[1]] || 1);
+  if (tonnes < 1 || tonnes > 1e9 || Math.abs(tonnes - Math.round(tonnes)) > 1e-6) return null;
+  return Math.round(tonnes);
+}
+
+export function shipSettings(saved, pilot) {
+  return saved?.find(s => s.pilot === pilot?.id && s.item === pilot.ship_item_id && s.id === pilot.ship_type_id);
+}
+
 // Size L alone does not distinguish 375 kt from 410 kt. An explicit
 // per-jump limit always wins. Remaining hole mass is a separate risk.
 const sizeLimits = { frigate: 5000, medium: 62000, large: 410000, heavy: 1000000, capital: 2000000 };

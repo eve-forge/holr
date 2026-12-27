@@ -2,7 +2,7 @@
 
 Multi-user wormhole maps for EVE Online. A single Rust process built on Axum serves the API, background ESI requests and the web interface. Maps, ACLs and logs are stored in SQLite. The interface draws the graph on Canvas and is built into the binary.
 
-The interface is available in English and Russian. Russian is the default, use the language button to switch.
+The interface defaults to English. Choose English or Russian from the language menu in the top bar.
 
 ## How HOLR differs from Wanderer
 
@@ -26,6 +26,9 @@ Memory was measured with `docker stats` in December 2026, with both mappers runn
 - **Signatures.** Paste from the scanner with Ctrl+V. Lazy Delete removes the ones that are gone, with undo.
 - **Wormhole lifetime and mass.** Estimated from the hole type and recorded jumps, with EOL, Half and Verge warnings. Expired and collapsed holes are removed automatically.
 - **Routes.** Safe and Short to trade hubs, pinned systems and your own destinations, including Thera exits from EvE-Scout. Shows risks, travel time and whether your ship fits.
+- **Ship settings.** Hover over your portrait or press ↓ on it to set mass, align time, warp speed and maximum velocity for this pilot and ship. Use for routes follows that pilot. Clear Follow ship changes in the route planner to keep a fixed set of values. Routes always use cold mass.
+- **Rolling.** Choose Always Hot, Always Cold or Ask for an individual ship. Ask records cold mass immediately. Confirm each detected jump or the displayed group later. One choice updates the same jump across your maps. A round trip between location samples can still be missed.
+- **Empty branches.** Admins can enable automatic removal in Map settings. When a hole collapses from mass, HOLR checks both sides. It archives the empty side only if the other has a pinned system or a tracked pilot. Offline pilots count at their last known location. Trade hubs and route destinations have no special protection. Restore the group from Deleted systems, or correct the jump mass in the audit log to restore it if the hole reopens.
 - **Waypoints.** Send a route to one or all of your online pilots in EVE.
 - **Kills.** Losses for the last hour on the map and for 24 hours in the system panel.
 - **Access.** Roles for characters and corporations, optional mandatory tracking of all characters.
@@ -51,6 +54,10 @@ Register an application at [EVE Developers](https://developers.eveonline.com/). 
 - `esi-location.read_ship_type.v1`
 - `esi-ui.write_waypoint.v1` - setting the destination in EVE.
 
+For optional **Read fit**, also enable `esi-assets.read_assets.v1`, `esi-skills.read_skills.v1` and `esi-clones.read_implants.v1` in the EVE application. HOLR requests these separately when a pilot uses Read fit. Manual settings work without these permissions. The server stores an encrypted refresh token and the resulting ship parameters. It discards the asset list, skills and implants after calculation.
+
+Read fit uses a cached ESI snapshot (assets can lag by an hour). Check the estimates after refitting. Active boosters, fleet bonuses and mutated attributes are outside this calculation. Enter hot mass manually if there is no unique propulsion module. After updating the ship catalogue, run `python tools/update-fit.py` to rebuild the matching travel modifiers from the CCP SDE.
+
 | Variable | Value |
 | --- | --- |
 | `EVE_CLIENT_ID`, `EVE_CLIENT_SECRET` | Credentials of the registered EVE SSO application |
@@ -58,6 +65,7 @@ Register an application at [EVE Developers](https://developers.eveonline.com/). 
 | `HOLR_TOKEN_KEY` | 32 random bytes in Base64URL without padding. Keep the same key between runs to retain access to saved authorizations |
 | `HOLR_DB` | Path to SQLite. Defaults to `data/holr.sqlite` in SSO mode |
 | `HOLR_BIND` | Listen address. Defaults to `127.0.0.1:3000` |
+| `HOLR_LOCAL_CALLBACK_RELAY` | Optional. Set to `1` for local testing when the registered HTTP loopback callback uses a different port. HOLR listens for `/auth/callback` on that port and redirects to the loopback address in `HOLR_BIND`. |
 | `HOLR_WORKERS` | Number of Tokio worker threads. Defaults to 2 |
 | `HOLR_USER_AGENT` | Application identifier with a project URL or contact for external APIs |
 

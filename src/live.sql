@@ -1,4 +1,6 @@
 CREATE TEMP TABLE live_dirty(account INTEGER NOT NULL, id INTEGER NOT NULL);
+CREATE TEMP TABLE live_rallies(map_id INTEGER NOT NULL, system_id INTEGER NOT NULL,
+    active INTEGER NOT NULL, actor TEXT NOT NULL, client INTEGER);
 CREATE TEMP TRIGGER map_revision AFTER UPDATE OF revision ON main.maps
 BEGIN INSERT INTO live_dirty VALUES(0, NEW.id); END;
 CREATE TEMP TRIGGER member_added AFTER INSERT ON main.members
@@ -33,3 +35,17 @@ WHEN (OLD.status='revoked')<>(NEW.status='revoked')
 BEGIN INSERT INTO live_dirty VALUES(1, NEW.id); END;
 CREATE TEMP TRIGGER signed_out AFTER DELETE ON main.sessions
 BEGIN INSERT INTO live_dirty VALUES(1, OLD.user_id); END;
+-- Only subscribers to the pilot's accounts need private ship and roller updates.
+CREATE TEMP TRIGGER ship_swapped AFTER UPDATE OF ship_item_id,ship_name ON main.characters
+WHEN NEW.ship_item_id IS NOT OLD.ship_item_id OR NEW.ship_name IS NOT OLD.ship_name
+BEGIN INSERT INTO live_dirty SELECT 1,user_id FROM account_characters WHERE character_id=NEW.id; END;
+CREATE TEMP TRIGGER ship_saved AFTER INSERT ON main.character_ships
+BEGIN INSERT INTO live_dirty SELECT 1,user_id FROM account_characters WHERE character_id=NEW.character_id; END;
+CREATE TEMP TRIGGER ship_changed AFTER UPDATE ON main.character_ships
+BEGIN INSERT INTO live_dirty SELECT 1,user_id FROM account_characters WHERE character_id=NEW.character_id; END;
+CREATE TEMP TRIGGER ship_reset AFTER DELETE ON main.character_ships
+BEGIN INSERT INTO live_dirty SELECT 1,user_id FROM account_characters WHERE character_id=OLD.character_id; END;
+CREATE TEMP TRIGGER roller_added AFTER INSERT ON main.roller_pending
+BEGIN INSERT INTO live_dirty SELECT 1,user_id FROM account_characters WHERE character_id=NEW.character_id; END;
+CREATE TEMP TRIGGER roller_resolved AFTER DELETE ON main.roller_pending
+BEGIN INSERT INTO live_dirty SELECT 1,user_id FROM account_characters WHERE character_id=OLD.character_id; END;

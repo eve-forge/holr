@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="lens" x2="1" y2=".3">
+      <stop stop-color="#1b91ec"/>
+      <stop offset=".32" stop-color="#5aeeff"/>
+      <stop offset=".68" stop-color="#c5ffff"/>
+      <stop offset="1" stop-color="#37c6fa"/>
+    </linearGradient>
+    <linearGradient id="disk">
+      <stop stop-color="#209bf6"/>
+      <stop offset=".28" stop-color="#60f4ff"/>
+      <stop offset=".7" stop-color="#fff"/>
+      <stop offset="1" stop-color="#4cdefc"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop offset=".48" stop-color="#1feeff" stop-opacity=".85"/>
+      <stop offset=".72" stop-color="#2abfff" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#1166ef" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g transform="rotate(-7 32 32)">
+    <circle cx="32" cy="32" r="29" fill="url(#halo)"/>
+    <path fill="url(#lens)" d="M1 34C18 31 8 10 32 10S46 31 63 34C39 33 51 18 32 18S25 33 1 34Z"/>
+    <path d="M7 33C18 29 13 12 32 12S46 29 57 33C44 29 49 14 32 14S20 29 7 33Z" fill="#efffff" opacity=".8"/>
+    <circle cx="32" cy="32" r="16" fill="#01030a" stroke="url(#lens)" stroke-width="1.5"/>
+    <path fill="url(#lens)" opacity=".8" d="M6 36C21 38 15 51 32 51S43 38 58 36C45 38 46 48 32 48S19 38 6 36Z"/>
+    <path fill="url(#disk)" d="M0 34Q9 32 18 33Q32 35 46 33Q55 32 64 34Q32 44 0 34Z"/>
+    <path fill="#fff" d="M3 34Q32 37 61 34Q32 40 3 34Z"/>
+  </g>
+</svg>

@@ -47,6 +47,7 @@ pub struct Sso {
     id: String,
     secret: String,
     callback: Url,
+    local_origin: Option<String>,
     key: Aes256Gcm,
     metadata: moka::future::Cache<(), Arc<Metadata>>,
     keys: moka::future::Cache<(), Arc<JwkSet>>,
@@ -94,6 +95,7 @@ impl Sso {
             id: required("EVE_CLIENT_ID")?,
             secret: required("EVE_CLIENT_SECRET")?,
             callback,
+            local_origin: None,
             key,
             waypoints: crate::waypoint::cache(),
             characters: CharacterTokens::new(4096),
@@ -113,7 +115,47 @@ impl Sso {
     }
 
     pub fn origin(&self) -> String {
-        self.callback.origin().ascii_serialization()
+        self.local_origin
+            .clone()
+            .unwrap_or_else(|| self.callback.origin().ascii_serialization())
+    }
+
+    // Keep the registered redirect_uri for both EVE requests. The browser
+    // must finish the exchange on the origin that holds its session cookies.
+    pub async fn relay_local_callback(&mut self, bind: std::net::SocketAddr) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.secure() && bind.ip().is_loopback() && bind.port() != 0,
+            "callback relay requires an HTTP loopback callback and a fixed loopback bind"
+        );
+        let addr = self
+            .callback
+            .socket_addrs(|| None)?
+            .into_iter()
+            .filter(|addr| addr.ip().is_loopback())
+            .min_by_key(|addr| !addr.is_ipv4())
+            .ok_or_else(|| anyhow::anyhow!("no loopback callback address"))?;
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let origin = format!("http://{bind}");
+        self.local_origin = Some(origin.clone());
+        let relay = axum::Router::new().route(
+            "/auth/callback",
+            axum::routing::get(move |uri: axum::http::Uri| async move {
+                let query = uri.query().unwrap_or_default();
+                (
+                    [
+                        (header::CACHE_CONTROL, "no-store"),
+                        (header::REFERRER_POLICY, "no-referrer"),
+                    ],
+                    Redirect::to(&format!("{origin}/auth/callback?{query}")),
+                )
+            }),
+        );
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, relay).await {
+                tracing::error!(%error, "local callback relay stopped");
+            }
+        });
+        Ok(())
     }
 
     fn cookie(&self, name: &str) -> String {
@@ -474,6 +516,8 @@ pub async fn user(app: &App, headers: &HeaderMap) -> Api<i64> {
 #[derive(Deserialize)]
 pub struct Start {
     track: Option<bool>,
+    fit: Option<i64>,
+    prepare: Option<bool>,
     #[serde(alias = "waypoint")]
     reconnect: Option<i64>,
 }
@@ -485,12 +529,15 @@ pub async fn start(
 ) -> Api<Response> {
     let sso = app.sso.as_ref().ok_or(Error::NOT_FOUND)?;
     if !sso.secure() {
-        let origin = sso.callback.origin().ascii_serialization();
+        let origin = sso.origin();
         let authority = origin.trim_start_matches("http://");
         if headers
             .get(header::HOST)
             .is_none_or(|host| host != authority)
         {
+            if let Some(id) = query.fit {
+                return Ok(Redirect::to(&format!("{origin}/auth/eve?fit={id}")).into_response());
+            }
             if let Some(id) = query.reconnect {
                 return Ok(
                     Redirect::to(&format!("{origin}/auth/eve?reconnect={id}")).into_response()
@@ -504,11 +551,15 @@ pub async fn start(
             return Ok(Redirect::to(&format!("{origin}{path}")).into_response());
         }
     }
-    let tracking = if let Some(id) = query.reconnect {
+    let tracking = if let Some(id) = query.fit.or(query.reconnect) {
         let owner = user(&app, &headers).await?;
         app.db(move |db| crate::waypoint::check_character(db, owner, id))
             .await?;
-        format!("{}:{id}", session_token(&headers, sso).ok_or(Error::LOGIN)?)
+        let purpose = if query.fit.is_some() { "fit:" } else { "" };
+        format!(
+            "{}:{purpose}{id}",
+            session_token(&headers, sso).ok_or(Error::LOGIN)?
+        )
     } else if query.track == Some(true) {
         user(&app, &headers).await?;
         session_token(&headers, sso).ok_or(Error::LOGIN)?
@@ -523,7 +574,11 @@ pub async fn start(
         .await?
         .authorization_endpoint
         .clone();
-    let scope = SCOPES.join(" ");
+    let scope = if query.fit.is_some() {
+        crate::ships::fit::SCOPES.join(" ")
+    } else {
+        SCOPES.join(" ")
+    };
     authorize.query_pairs_mut().extend_pairs([
         ("response_type", "code"),
         ("client_id", &sso.id),
@@ -533,10 +588,15 @@ pub async fn start(
         ("code_challenge_method", "S256"),
         ("scope", &scope),
     ]);
-    let mut response = Redirect::to(authorize.as_str()).into_response();
+    let mut response = if query.fit.is_some() && query.prepare == Some(true) {
+        Json(json!({ "url": authorize.as_str(), "request": hash(&state) })).into_response()
+    } else {
+        Redirect::to(authorize.as_str()).into_response()
+    };
+    // Independent PKCE verifiers let several tabs authorize different pilots.
     sso.set_cookie(
         &mut response,
-        "oauth",
+        &oauth_cookie(&state),
         &format!("{state}.{verifier}.{tracking}"),
         600,
     )?;
@@ -549,34 +609,56 @@ pub struct Callback {
     code: Option<String>,
 }
 
+fn oauth_cookie(state: &str) -> String {
+    format!("oauth-{}", hash(state))
+}
+
+fn callback_error(mode: &str, status: StatusCode) -> &'static str {
+    if mode.contains(":fit:") {
+        if status == StatusCode::UNPROCESSABLE_ENTITY {
+            "/?auth=fit_wrong"
+        } else {
+            "/?auth=fit_failed"
+        }
+    } else if mode.contains(':') {
+        "/?auth=reconnect_failed"
+    } else if status == StatusCode::CONFLICT {
+        "/?auth=linked"
+    } else {
+        "/?auth=failed"
+    }
+}
+
 pub async fn callback(
     State(app): State<App>,
     headers: HeaderMap,
     Query(query): Query<Callback>,
 ) -> Api<Response> {
     let sso = app.sso.as_ref().ok_or(Error::NOT_FOUND)?;
-    let mut response = match complete_login(&app, sso, &headers, query).await {
-        Ok((token, location)) => {
-            let mut response = Redirect::to(location).into_response();
-            if let Some(token) = token {
-                sso.set_cookie(&mut response, "session", &token, SESSION_AGE)?;
-            }
-            response
-        }
+    let Some(state) = query.state.as_deref() else {
+        return Ok(Redirect::to("/?auth=failed").into_response());
+    };
+    let name = oauth_cookie(state);
+    let Some(record) = cookie(&headers, &sso.cookie(&name)) else {
+        return Ok(Redirect::to("/?auth=failed").into_response());
+    };
+    let mode = record.rsplit('.').next().unwrap_or_default();
+    let (token, location) = match complete_login(&app, sso, &headers, &query, record).await {
+        Ok(result) => result,
         Err(error) => {
             tracing::warn!(status = %error.0, "SSO callback was not completed");
-            let location =
-                if cookie(&headers, &sso.cookie("oauth")).is_some_and(|s| s.contains(':')) {
-                    "/?auth=reconnect_failed"
-                } else if error.0 == StatusCode::CONFLICT {
-                    "/?auth=linked"
-                } else {
-                    "/?auth=failed"
-                };
-            Redirect::to(location).into_response()
+            (None, callback_error(mode, error.0))
         }
     };
-    sso.set_cookie(&mut response, "oauth", "", 0)?;
+    let mut response = if mode.contains(":fit:") {
+        Redirect::to(&format!("{location}&request={}", hash(state))).into_response()
+    } else {
+        Redirect::to(location).into_response()
+    };
+    if let Some(token) = token {
+        sso.set_cookie(&mut response, "session", &token, SESSION_AGE)?;
+    }
+    sso.set_cookie(&mut response, &name, "", 0)?;
     Ok(response)
 }
 
@@ -584,10 +666,9 @@ async fn complete_login(
     app: &App,
     sso: &Sso,
     headers: &HeaderMap,
-    query: Callback,
+    query: &Callback,
+    record: &str,
 ) -> Api<(Option<String>, &'static str)> {
-    let record =
-        cookie(headers, &sso.cookie("oauth")).ok_or_else(|| rejected("missing_oauth_cookie"))?;
     let parts: Vec<_> = record.split('.').collect();
     let [state, verifier, mode] = parts.as_slice() else {
         return Err(rejected("malformed_oauth_cookie"));
@@ -600,9 +681,19 @@ async fn complete_login(
         .as_deref()
         .ok_or_else(|| rejected("authorization_code_missing"))?;
     let existing = session_token(headers, sso);
-    let (mode, reconnect) = match mode.split_once(':') {
-        Some((session, pilot)) => (session, Some(pilot.parse::<i64>().map_err(|_| Error::BAD)?)),
-        None => (*mode, None),
+    let (mode, reconnect, fit) = match mode.split_once(':') {
+        Some((session, pilot)) => (
+            session,
+            Some(
+                pilot
+                    .strip_prefix("fit:")
+                    .unwrap_or(pilot)
+                    .parse::<i64>()
+                    .map_err(|_| Error::BAD)?,
+            ),
+            pilot.starts_with("fit:"),
+        ),
+        None => (*mode, None, false),
     };
     let owner = if mode == "login" {
         None
@@ -631,13 +722,48 @@ async fn complete_login(
         .filter(|id| *id > 0)
         .ok_or_else(|| rejected("invalid_character_subject"))?;
     if reconnect.is_some_and(|expected| expected != id) {
+        if fit {
+            return Err(Error(StatusCode::UNPROCESSABLE_ENTITY, "wrong_character"));
+        }
         return Err(rejected("wrong_character"));
     }
-    if !SCOPES
+    let required = if fit {
+        &crate::ships::fit::SCOPES[..]
+    } else {
+        &SCOPES[..]
+    };
+    if !required
         .iter()
         .all(|scope| claims.scp.iter().any(|item| item == scope))
     {
         return Err(rejected("required_scope_missing"));
+    }
+    if fit {
+        let owner = owner.ok_or(Error::LOGIN)?;
+        let key = sso.encrypt(
+            &crate::ships::fit::aad(owner, id),
+            &tokens.refresh_token.ok_or(Error::LOGIN)?,
+        )?;
+        app.db(move |db| {
+            crate::waypoint::check_character(db, owner, id)?;
+            let hash: Option<String> = db
+                .query_row("SELECT owner_hash FROM users WHERE id=?", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .flatten();
+            if hash.is_some_and(|h| h != claims.owner) {
+                return Err(Error::CONFLICT);
+            }
+            db.execute(
+                "INSERT INTO fit_grants(character_id,user_id,secret) VALUES(?,?,?)
+                ON CONFLICT(character_id,user_id) DO UPDATE SET secret=excluded.secret",
+                (id, owner, key),
+            )?;
+            Ok(())
+        })
+        .await?;
+        return Ok((None, "/?auth=fit"));
     }
     let key = sso.seal(
         id,
@@ -750,6 +876,8 @@ pub struct Character {
     system_id: Option<i64>,
     ship: Option<String>,
     ship_type_id: Option<i64>,
+    ship_item_id: Option<i64>,
+    ship_name: Option<String>,
     seen_at: Option<i64>,
     track_gates: bool,
     waypoint: bool,
@@ -768,7 +896,7 @@ pub async fn session(State(app): State<App>, headers: HeaderMap) -> Api<Json<ser
     app.db(move |db| {
         let name: String = db.query_row("SELECT name FROM users WHERE id=?", [id], |r| r.get(0))?;
         let language: String = db.query_row(
-            "SELECT COALESCE((SELECT language FROM user_languages WHERE user_id=?), 'ru')",
+            "SELECT COALESCE((SELECT language FROM user_languages WHERE user_id=?), 'en')",
             [id], |r| r.get(0),
         )?;
         let characters = db
@@ -776,7 +904,7 @@ pub async fn session(State(app): State<App>, headers: HeaderMap) -> Api<Json<ser
                 "SELECT c.id,c.name,c.status,c.online,c.system_id,c.ship,c.seen_at,
                     EXISTS(SELECT 1 FROM gate_tracking g WHERE g.character_id=c.id AND g.user_id=a.user_id),
                     EXISTS(SELECT 1 FROM waypoint_grants w WHERE w.character_id=c.id AND w.user_id=a.user_id),
-                    cg.name,c.ship_type_id
+                    cg.name,c.ship_type_id,c.ship_item_id,c.ship_name
                 FROM account_characters a JOIN characters c ON c.id=a.character_id
                 LEFT JOIN character_groups cg ON cg.character_id=c.id AND cg.user_id=a.user_id
                 WHERE a.user_id=?1 ORDER BY c.id=?1 DESC,c.name COLLATE NOCASE",
@@ -794,11 +922,14 @@ pub async fn session(State(app): State<App>, headers: HeaderMap) -> Api<Json<ser
                     waypoint: r.get(8)?,
                     group: r.get(9)?,
                     ship_type_id: r.get(10)?,
+                    ship_item_id: r.get(11)?,
+                    ship_name: r.get(12)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Json(
-            json!({"user":{"id":id,"name":name},"characters":characters,"demo":demo,"language":language}),
+            json!({"user":{"id":id,"name":name},"characters":characters,"demo":demo,"language":language,
+                "ships":crate::ships::settings(db,id)?,"rolling":crate::ships::pending(db,id)?}),
         ))
     })
     .await
@@ -848,6 +979,7 @@ pub(crate) fn test_sessions(db: &rusqlite::Connection, origin: &str) -> (Sso, Ve
         id: "local-test".into(),
         secret: String::new(),
         callback: Url::parse(&format!("{origin}/auth/callback")).unwrap(),
+        local_origin: None,
         key: Aes256Gcm::new_from_slice(&[0; 32]).unwrap(),
         waypoints: crate::waypoint::cache(),
         characters: CharacterTokens::new(16),
@@ -894,13 +1026,13 @@ mod tests {
             headers
         };
         let Json(first) = session(State(app.clone()), headers(0)).await?;
-        assert_eq!(first["language"], "ru");
+        assert_eq!(first["language"], "en");
         assert_eq!(
             set_language(
                 State(app.clone()),
                 headers(0),
                 Json(LanguagePreference {
-                    language: "en".into()
+                    language: "ru".into()
                 })
             )
             .await?,
@@ -908,8 +1040,8 @@ mod tests {
         );
         let Json(first) = session(State(app.clone()), headers(0)).await?;
         let Json(second) = session(State(app.clone()), headers(1)).await?;
-        assert_eq!(first["language"], "en");
-        assert_eq!(second["language"], "ru");
+        assert_eq!(first["language"], "ru");
+        assert_eq!(second["language"], "en");
         assert!(
             set_language(
                 State(app.clone()),
@@ -936,12 +1068,12 @@ mod tests {
             State(app.clone()),
             headers(0),
             Json(LanguagePreference {
-                language: "ru".into(),
+                language: "en".into(),
             }),
         )
         .await?;
         let Json(first) = session(State(app), headers(0)).await?;
-        assert_eq!(first["language"], "ru");
+        assert_eq!(first["language"], "en");
         Ok(())
     }
 
@@ -993,7 +1125,12 @@ mod tests {
             let response = start(
                 State(app.clone()),
                 headers.clone(),
-                Query(Start { track, reconnect }),
+                Query(Start {
+                    track,
+                    reconnect,
+                    fit: None,
+                    prepare: None,
+                }),
             )
             .await?;
             let url = Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
@@ -1003,6 +1140,37 @@ mod tests {
                 "esi-location.read_location.v1 esi-location.read_online.v1 esi-location.read_ship_type.v1 esi-ui.write_waypoint.v1"
             );
         }
+        let response = start(
+            State(app.clone()),
+            headers.clone(),
+            Query(Start {
+                track: None,
+                reconnect: None,
+                fit: Some(2),
+                prepare: None,
+            }),
+        )
+        .await?;
+        let consent = Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let (_, scope) = consent.query_pairs().find(|(k, _)| k == "scope").unwrap();
+        assert_eq!(
+            scope,
+            "esi-assets.read_assets.v1 esi-skills.read_skills.v1 esi-clones.read_implants.v1"
+        );
+        assert!(
+            start(
+                State(app.clone()),
+                headers.clone(),
+                Query(Start {
+                    track: None,
+                    reconnect: None,
+                    fit: Some(3),
+                    prepare: None,
+                })
+            )
+            .await
+            .is_err()
+        );
         let Json(profile) = session(State(app.clone()), headers).await?;
         assert_eq!(profile["characters"].as_array().unwrap().len(), 2);
         assert!(
@@ -1128,8 +1296,142 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn verifies_es256_with_eve_issuer_and_both_audiences() {
+    #[tokio::test]
+    async fn concurrent_fit_logins_only_authorize_the_requested_pilot() -> Api<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch("INSERT INTO users(id,name) VALUES(1,'Main'),(2,'Alt'),(3,'Other')")?;
+        let (sso, cookies) = test_sessions(&db, "http://localhost");
+        let tx = db.transaction()?;
+        store_tracking(&tx, 1, 1, "Main", vec![1])?;
+        store_tracking(&tx, 1, 2, "Alt", vec![2])?;
+        tx.commit()?;
+
+        // Both browser tabs select Alt in EVE, but one asked for Main.
+        let (keys, signer) = test_signer();
+        sso.keys.insert((), Arc::new(keys)).await;
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some("test-key".to_owned());
+        let token = encode(
+            &header,
+            &json!({
+                "sub":"CHARACTER:EVE:2", "name":"Alt", "owner":"owner",
+                "aud":["local-test","EVE Online"], "iss":"login.eveonline.com",
+                "exp":now()+120, "scp":crate::ships::fit::SCOPES
+            }),
+            &signer,
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let service = axum::Router::new().route(
+            "/",
+            axum::routing::post(move || async move {
+                Json(json!({"access_token":token, "refresh_token":"fit", "expires_in":1200}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        sso.metadata
+            .insert(
+                (),
+                Arc::new(Metadata {
+                    authorization_endpoint: url.clone(),
+                    token_endpoint: url.clone(),
+                    jwks_uri: url,
+                }),
+            )
+            .await;
+        let app = App {
+            live: crate::live::Hub::install(&db)?,
+            db: Arc::new(std::sync::Mutex::new(db)),
+            db_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            eve: Arc::new(crate::eve::Eve::new().unwrap()),
+            sso: Some(Arc::new(sso)),
+            snapshots: moka::sync::Cache::new(8),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("localhost"));
+        headers.insert(header::COOKIE, cookies[0].parse().unwrap());
+        let mut tabs = vec![];
+        for id in [2, 1] {
+            let response = start(
+                State(app.clone()),
+                headers.clone(),
+                Query(Start {
+                    track: None,
+                    reconnect: None,
+                    fit: Some(id),
+                    prepare: Some(true),
+                }),
+            )
+            .await?;
+            let pair = response.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            headers.append(header::COOKIE, pair.parse().unwrap());
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let url = Url::parse(data["url"].as_str().unwrap()).unwrap();
+            let state = url
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            assert_eq!(data["request"], hash(&state));
+            tabs.push(state);
+        }
+        for (result, grants) in [("fit_wrong", 0), ("fit", 1)] {
+            let state = tabs.pop().unwrap();
+            let response = callback(
+                State(app.clone()),
+                headers.clone(),
+                Query(Callback {
+                    state: Some(state.clone()),
+                    code: Some("test".into()),
+                }),
+            )
+            .await?;
+            assert_eq!(
+                response.headers()[header::LOCATION],
+                format!("/?auth={result}&request={}", hash(&state))
+            );
+            let set = response.headers().get_all(header::SET_COOKIE);
+            assert_eq!(set.iter().count(), 1);
+            assert!(
+                set.iter()
+                    .next()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with(&format!("holr-{}=;", oauth_cookie(&state)))
+            );
+            let db = app.db.lock().unwrap();
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM fit_grants", [], |r| r
+                    .get::<_, i64>(0))?,
+                grants
+            );
+        }
+        server.abort();
+        let db = app.db.lock().unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT character_id FROM fit_grants WHERE user_id=1",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        Ok(())
+    }
+
+    fn test_signer() -> (JwkSet, EncodingKey) {
         // A throwaway P-256 key used only to create signed test tokens.
         let private = URL_SAFE_NO_PAD.decode("MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPSJeXHaPiO_0p8wGH_3xF3oRuamr5Ux6P6_u_HRQ6pmhRANCAARbYy2vsz5EYBdUMpV4fve09qkCN3kX3FWH7QHxeoLw_0ZP1AHxCRBJWyuR6_d-Z6BAKPArMWuj8clYcstt4BL-").unwrap();
         let keys: JwkSet = serde_json::from_value(json!({ "keys": [{
@@ -1141,6 +1443,12 @@ mod tests {
             "y": "Rk_UAfEJEElbK5Hr935noEAo8Csxa6PxyVhyy23gEv4"
         }]}))
         .unwrap();
+        (keys, EncodingKey::from_ec_der(&private))
+    }
+
+    #[test]
+    fn verifies_es256_with_eve_issuer_and_both_audiences() {
+        let (keys, signer) = test_signer();
         let mut payload = json!({
             "sub": "CHARACTER:EVE:12345",
             "name": "Test Pilot",
@@ -1152,7 +1460,6 @@ mod tests {
         });
         let mut header = Header::new(Algorithm::ES256);
         header.kid = Some("test-key".to_owned());
-        let signer = EncodingKey::from_ec_der(&private);
         let token = encode(&header, &payload, &signer).unwrap();
         let claims = verify_claims(&token, &header, &keys, "test-client").unwrap();
         assert!(claims.scp.is_empty());

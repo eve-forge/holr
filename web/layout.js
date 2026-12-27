@@ -307,6 +307,38 @@ export function portCallout(port, next, side, width, height, clear) {
   return null;
 }
 
+// Intersect the ray to the selection with the usable screen, inset by half
+// the button. Slide along that edge if another card occupies the best spot.
+export function edgeIndicator(point, area, width, height, clear) {
+  const cx = (area.left + area.right) / 2, cy = (area.top + area.bottom) / 2;
+  const dx = point.x - cx, dy = point.y - cy;
+  const rx = Math.max(0, cx - area.left - width / 2);
+  const ry = Math.max(0, cy - area.top - height / 2);
+  const tx = dx ? rx / Math.abs(dx) : Infinity;
+  const ty = dy ? ry / Math.abs(dy) : Infinity;
+  const distance = Math.min(tx, ty, 1);
+  const x = cx + dx * distance, y = cy + dy * distance;
+  const vertical = tx < ty;
+  const limit = vertical ? ry : rx;
+  const step = vertical ? height + 4 : width + 4;
+  function placement(offset) {
+    const left = Math.round(x - width / 2 + (vertical ? 0 : offset));
+    const top = Math.round(y - height / 2 + (vertical ? offset : 0));
+    return { left, top, right: left + width, bottom: top + height,
+      angle: Math.atan2(point.y - top - height / 2, point.x - left - width / 2) };
+  }
+  const preferred = placement(0);
+  if (clear(preferred)) return preferred;
+  for (let d = step; d <= 2 * limit; d += step) {
+    for (const offset of [-d, d]) {
+      if (Math.abs((vertical ? y - cy : x - cx) + offset) > limit) continue;
+      const box = placement(offset);
+      if (clear(box)) return box;
+    }
+  }
+  return preferred;
+}
+
 export function visibleEdge(from, to, width, height) {
   const dx = to.x - from.x;
   const dy = to.y - from.y;

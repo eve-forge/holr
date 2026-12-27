@@ -4,6 +4,7 @@ mod eve;
 mod history;
 mod live;
 mod maps;
+mod ships;
 mod tracking;
 mod waypoint;
 mod wormholes;
@@ -126,7 +127,13 @@ async fn run() -> Result<()> {
         .unwrap_or_else(|| "127.0.0.1:3000".to_owned())
         .parse()
         .context("invalid HOLR_BIND")?;
-    let sso = auth::Sso::from_env()?;
+    let mut sso = auth::Sso::from_env()?;
+    if setting("HOLR_LOCAL_CALLBACK_RELAY").as_deref() == Some("1") {
+        sso.as_mut()
+            .context("local callback relay requires EVE SSO")?
+            .relay_local_callback(bind)
+            .await?;
+    }
     anyhow::ensure!(
         sso.is_some() || bind.ip().is_loopback(),
         "demo mode requires a loopback address"
@@ -155,6 +162,12 @@ async fn run() -> Result<()> {
     tracking::migrate_tracking_accounts(&mut db)?;
     if sso.is_none() {
         maps::seed_demo(&mut db).map_err(|error| anyhow::anyhow!("demo seed failed: {error:?}"))?;
+        db.execute(
+            "UPDATE characters SET ship_item_id=-id,ship_type_id=CASE ship
+            WHEN 'Buzzard' THEN 11192 WHEN 'Loki' THEN 29990 WHEN 'Astero' THEN 33468 END
+            WHERE status='demo' AND id<0 AND ship_item_id IS NULL",
+            [],
+        )?;
     } else {
         maps::sync_owned_map_tracking(&mut db)
             .map_err(|error| anyhow::anyhow!("cannot sync pilot tracking: {error:?}"))?;
@@ -211,7 +224,9 @@ fn router(app: App) -> Router {
             "/",
             get(|| async {
                 axum::response::Html(
-                    include_str!("../web/index.html").replace("{{BUILD_ID}}", BUILD_ID),
+                    include_str!("../web/index.html")
+                        .replace("{{BUILD_ID}}", BUILD_ID)
+                        .replace("{{VERSION}}", env!("CARGO_PKG_VERSION")),
                 )
             }),
         )
@@ -274,6 +289,10 @@ fn router(app: App) -> Router {
             get(|| async { asset("text/css; charset=utf-8", include_str!("../web/app.css")) }),
         )
         .route(
+            "/holr.svg",
+            get(|| async { asset("image/svg+xml", include_str!("../web/holr.svg")) }),
+        )
+        .route(
             "/wormhole-types.json",
             get(|| async { asset("application/json", maps::WORMHOLE_TYPES) }),
         )
@@ -292,6 +311,9 @@ fn router(app: App) -> Router {
         .route("/auth/callback", get(auth::callback))
         .route("/api/logout", post(auth::logout))
         .route("/api/session", get(auth::session))
+        .route("/api/characters/{id}/ship", put(ships::save))
+        .route("/api/characters/{id}/fit", post(ships::fit::read))
+        .route("/api/rolling", post(ships::confirm))
         .route("/api/language", put(auth::set_language))
         .route("/api/live", get(live::connect))
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
@@ -300,7 +322,10 @@ fn router(app: App) -> Router {
         .route("/api/maps/{map}/activity", get(history::activity))
         .route("/api/maps/{map}/audit", get(history::audit))
         .route("/api/maps/{map}/visibility", put(maps::visibility))
-        .route("/api/maps/{map}", get(maps::snapshot))
+        .route(
+            "/api/maps/{map}",
+            get(maps::snapshot).delete(maps::delete_map),
+        )
         .route("/api/maps/{map}/chain-order", put(maps::set_chain_order))
         .route(
             "/api/maps/{map}/routes",

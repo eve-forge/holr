@@ -42,7 +42,8 @@ BEGIN
         'status',CASE WHEN NEW.status<>OLD.status THEN NEW.status END))
     FROM nodes WHERE map_id=NEW.map_id AND system_id=NEW.system_id;
 END;
-CREATE TEMP TRIGGER log_archive AFTER INSERT ON main.map_node_deletion_items BEGIN
+CREATE TEMP TRIGGER log_archive AFTER INSERT ON main.map_node_deletion_items
+WHEN EXISTS (SELECT 1 FROM map_node_deletions WHERE id=NEW.deletion_id AND deleted_by IS NOT NULL) BEGIN
     INSERT INTO record_event(map_id,event,target)
     SELECT NEW.map_id,'node.remove',name FROM nodes WHERE map_id=NEW.map_id AND system_id=NEW.system_id;
 END;
@@ -112,4 +113,10 @@ CREATE TEMP TRIGGER log_policy AFTER INSERT ON main.tracking_required BEGIN
 END;
 CREATE TEMP TRIGGER log_policy_off AFTER DELETE ON main.tracking_required BEGIN
     INSERT INTO record_event(map_id,event,target) VALUES(OLD.map_id,'access.relax','');
+END;
+CREATE TEMP TRIGGER log_auto_archive AFTER INSERT ON main.auto_archive_on_collapse BEGIN
+    INSERT INTO record_event(map_id,event,target) VALUES(NEW.map_id,'map.archive_on','');
+END;
+CREATE TEMP TRIGGER log_auto_archive_off AFTER DELETE ON main.auto_archive_on_collapse BEGIN
+    INSERT INTO record_event(map_id,event,target) VALUES(OLD.map_id,'map.archive_off','');
 END;

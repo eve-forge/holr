@@ -342,6 +342,10 @@ fn detach_character(tx: &rusqlite::Transaction<'_>, user: i64, id: i64) -> Api<(
     clear_gate_tracking(tx, id, user)?;
     clear_group(tx, id, user)?;
     tx.execute(
+        "DELETE FROM fit_grants WHERE character_id=? AND user_id=?",
+        (id, user),
+    )?;
+    tx.execute(
         "DELETE FROM waypoint_grants WHERE character_id=? AND user_id=?",
         (id, user),
     )?;
@@ -382,6 +386,27 @@ pub fn migrate_ship_types(db: &mut Connection) -> rusqlite::Result<()> {
     )?;
     if !current {
         tx.execute_batch("ALTER TABLE characters ADD COLUMN ship_type_id INTEGER;")?;
+    }
+    if !tx.column_exists(None, "characters", "ship_item_id")? {
+        tx.execute_batch(
+            "ALTER TABLE characters ADD COLUMN ship_item_id INTEGER;
+                          ALTER TABLE characters ADD COLUMN ship_name TEXT;",
+        )?;
+    }
+    if !tx.column_exists(None, "passages", "configured_mass")? {
+        // Old rows lack a ship item ID. Only recognize a saved non-base
+        // mass for the same pilot and hull, never a pending Cold default.
+        tx.execute_batch(
+            "ALTER TABLE passages ADD COLUMN configured_mass INTEGER NOT NULL DEFAULT 0;
+             UPDATE passages AS p SET configured_mass=1
+             WHERE p.source='esi'
+               AND NOT EXISTS (SELECT 1 FROM roller_pending q WHERE q.passage_id=p.id)
+               AND EXISTS (
+                 SELECT 1 FROM characters c JOIN character_ships s ON s.character_id=c.id
+                 WHERE c.name=p.character_name AND c.ship=p.ship AND c.ship_type_id=s.ship_type_id
+                   AND c.ship_mass_t<>p.mass_t AND p.mass_t IN (s.mass_t,s.hot_mass_t)
+               );",
+        )?;
     }
     tx.commit()
 }
@@ -497,6 +522,7 @@ struct Movement {
     arrival: Arrival,
     // Only a hull observed on both sides can contribute passage mass.
     ship_type: Option<i64>,
+    ship_item: Option<i64>,
 }
 
 struct Discovery {
@@ -538,6 +564,8 @@ struct Location {
 struct CurrentShip {
     ship_item_id: i64,
     ship_type_id: i64,
+    #[serde(default)]
+    ship_name: Option<String>,
 }
 
 impl Tracker {
@@ -673,6 +701,7 @@ impl Tracker {
                             _ => Arrival::Jump,
                         },
                         ship_type: ship_type.filter(|_| previous.ship_type == ship_type),
+                        ship_item: ship_id.filter(|_| previous.ship_id == ship_id),
                     });
                 }
                 // A ship-only refresh may already show the clone while the location
@@ -773,6 +802,13 @@ impl Tracker {
             .or(self.target.ship_type_id);
         let ship = self.ship_info.as_ref().map(|(_, ship)| ship.name.clone());
         let mass = self.ship_info.as_ref().and_then(|(_, ship)| ship.mass_t);
+        let current = self
+            .ship
+            .data
+            .as_ref()
+            .filter(|s| Some(s.ship_type_id) == ship_type_id);
+        let ship_item = current.map(|s| s.ship_item_id);
+        let ship_name = current.and_then(|s| s.ship_name.clone());
         let time = now();
         app.db(move |db| {
             let tx = db.transaction()?;
@@ -781,13 +817,17 @@ impl Tracker {
                 tx.execute("UPDATE characters SET system_id=:system,
                     ship=CASE WHEN :missing THEN NULL ELSE COALESCE(:ship,ship) END,
                     ship_type_id=CASE WHEN :missing THEN NULL ELSE COALESCE(:ship_type,ship_type_id) END,
+                    ship_item_id=CASE WHEN :missing THEN NULL ELSE COALESCE(:item,ship_item_id) END,
+                    ship_name=CASE WHEN :missing OR :item IS NOT NULL THEN :name ELSE ship_name END,
                     ship_mass_t=CASE WHEN :missing THEN NULL WHEN :ship IS NULL THEN ship_mass_t ELSE :mass END,
                     online=:online,seen_at=:time,status=:status WHERE id=:id AND secret=:secret
                     AND (system_id IS NOT :system OR (:ship IS NOT NULL AND ship IS NOT :ship)
                          OR (:ship_type IS NOT NULL AND ship_type_id IS NOT :ship_type)
+                         OR (:item IS NOT NULL AND (ship_item_id IS NOT :item OR ship_name IS NOT :name))
                          OR (:missing AND (ship IS NOT NULL OR ship_type_id IS NOT NULL OR ship_mass_t IS NOT NULL))
                          OR online IS NOT :online OR status<>:status OR seen_at<:deadline)",
                     named_params!{":system":system,":ship":ship,":ship_type":ship_type_id,":mass":mass,":missing":missing_ship,
+                        ":item":ship_item,":name":ship_name,
                         ":online":online,":time":time,":status":status,":id":id,":secret":secret,":deadline":time-120})?
             } else {
                 tx.execute("UPDATE characters SET status=? WHERE id=? AND secret=? AND status<>?", (status,id,&secret,status))?
@@ -804,9 +844,9 @@ impl Tracker {
                             &tx, id, &event.origin, &event.system, event.gate, jump.at,
                         )?;
                         if !event.gate && jump.ship_type.is_some() && jump.ship_type == ship_type_id
-                            && let (Some(ship), Some(mass)) = (ship, mass.filter(|mass| *mass > 0))
+                            && let Some(ship) = ship
                         {
-                            let recorded = infer_passage(&tx, id, jump, &ship, mass)?;
+                            let recorded = infer_passage(&tx, id, jump, &ship, mass.unwrap_or(0))?;
                             return Ok(added || recorded);
                         }
                         Ok(added)
@@ -863,6 +903,12 @@ fn is_mappable(system: i64) -> bool {
 
 fn infer_passage(db: &Connection, pilot: i64, jump: Movement, ship: &str, mass: i64) -> Api<bool> {
     let time = jump.at;
+    let settings = crate::ships::passage_settings(db, pilot, jump.ship_item, jump.ship_type)?;
+    let (mass, ask) = settings.unwrap_or((mass, None));
+    let configured = settings.is_some() && ask.is_none();
+    if mass <= 0 {
+        return Ok(false);
+    }
     let mut statement = db.prepare_cached(
         "WITH candidates AS (
             SELECT l.id,l.map_id,l.a=:from AS outbound,c.name,
@@ -871,19 +917,23 @@ fn infer_passage(db: &Connection, pilot: i64, jump: Movement, ship: &str, mass: 
             WHERE t.character_id=:pilot AND l.observed_at<=:time AND l.kind<>'gate' AND l.lifetime<>'closed'
                 AND ((l.a=:from AND l.b=:to) OR (l.a=:to AND l.b=:from))
         )
-        INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at,source)
-        SELECT candidate.id,candidate.name,:ship,:mass,candidate.outbound,:time,'esi'
+        INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at,source,configured_mass)
+        SELECT candidate.id,candidate.name,:ship,:mass,candidate.outbound,:time,'esi',:configured
         FROM candidates candidate
         WHERE candidate.choices=1
         AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.link_id=candidate.id
             AND p.character_name=candidate.name COLLATE NOCASE AND p.ship=:ship COLLATE NOCASE
-            AND p.source='manual' AND p.outbound=candidate.outbound AND p.observed_at>=:time-45) RETURNING link_id")?;
+            AND p.source='manual' AND p.outbound=candidate.outbound AND p.observed_at>=:time-45) RETURNING link_id,id")?;
     let inserted = statement.query_map(
         named_params! {":from":jump.from, ":to":jump.to, ":pilot":pilot, ":ship":ship, ":mass":mass,
-            ":time":time},
-        |r| r.get::<_, i64>(0),
+            ":time":time, ":configured":configured},
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
     )?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for &link in &inserted {
+    for &(link, passage) in &inserted {
+        if let Some(hot) = ask {
+            db.execute("INSERT INTO roller_pending(passage_id,character_id,jump_id,hot_mass_t) VALUES(?,?,?,?)",
+                (passage,pilot,inserted[0].1,hot))?;
+        }
         maps::check_mass(db, link, time)?;
     }
     Ok(!inserted.is_empty())
@@ -1031,6 +1081,7 @@ mod tests {
         tracker.ship.data = Some(CurrentShip {
             ship_item_id: 123,
             ship_type_id: 11172,
+            ship_name: None,
         });
         tracker.ship.checked_at = now();
         tracker.ship.next = now() + 300;
@@ -1831,6 +1882,24 @@ mod tests {
         assert_eq!(backfilled.status(), StatusCode::OK);
         let backfilled_tag = backfilled.headers()[header::ETAG].clone();
 
+        for item in [91, 92] {
+            tracker.ship.data = Some(CurrentShip {
+                ship_item_id: item,
+                ship_type_id: 11192,
+                ship_name: Some("Private hull".into()),
+            });
+            tracker.save(&app, Some(true), "ok", None).await?;
+            let axum::Json(session) = auth::session(State(app.clone()), HeaderMap::new()).await?;
+            let pilot = session["characters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == -11)
+                .unwrap();
+            assert_eq!(pilot["ship_item_id"], item);
+            assert_eq!(pilot["ship_name"], "Private hull");
+        }
+
         tracker.target.system_id = Some(destination);
         tracker
             .save(
@@ -1844,6 +1913,7 @@ mod tests {
                         at: now(),
                         arrival: Arrival::Jump,
                         ship_type: None,
+                        ship_item: None,
                     },
                     origin: System {
                         id: origin,
@@ -1869,6 +1939,13 @@ mod tests {
             .await
             .unwrap();
         let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            snapshot["pilots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.get("ship_item_id").is_none() && p.get("ship_name").is_none())
+        );
         assert!(
             snapshot["nodes"]
                 .as_array()
@@ -2013,7 +2090,166 @@ mod tests {
             at,
             arrival: Arrival::Jump,
             ship_type: None,
+            ship_item: None,
         }
+    }
+
+    #[test]
+    fn automatic_mass_is_known_only_with_a_fixed_ship_setting() -> Api<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        maps::seed_demo(&mut db)?;
+        db.execute_batch("INSERT INTO character_ships VALUES(-11,123,11192,1270,3,5,280,3000,'hot',unixepoch());")?;
+        for (mode, item, expected) in [
+            ("hot", 123, (3000, true)),
+            ("cold", 123, (1270, true)),
+            ("off", 123, (1270, true)),
+            ("ask", 123, (1270, false)),
+            ("hot", 456, (1270, false)),
+        ] {
+            db.execute("UPDATE character_ships SET roller_mode=?", [mode])?;
+            let mut movement = jump(31001181, 31002238, now());
+            movement.ship_type = Some(11192);
+            movement.ship_item = Some(item);
+            assert!(infer_passage(&db, -11, movement, "Buzzard", 1270)?);
+            assert_eq!(
+                db.query_row(
+                    "SELECT mass_t,configured_mass FROM passages
+                WHERE source='esi' ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+                )?,
+                expected
+            );
+        }
+        assert_eq!(crate::ships::pending(&db, -1)?.len(), 1);
+        // An older DB can identify the non-base Hot mass, but cannot infer
+        // if a recorded hull mass came from settings.
+        db.execute_batch("ALTER TABLE passages DROP COLUMN configured_mass;")?;
+        migrate_ship_types(&mut db)?;
+        migrate_ship_types(&mut db)?;
+        assert_eq!(
+            db.query_row(
+                "SELECT sum(mass_t) FROM passages WHERE configured_mass",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            3000
+        );
+        assert_eq!(crate::ships::pending(&db, -1)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn roller_return_appends_before_the_first_jump_is_confirmed() -> Api<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        maps::seed_demo(&mut db)?;
+        let _hub = crate::live::Hub::install(&db)?;
+        db.execute_batch("INSERT INTO character_ships VALUES(-11,123,644,250200,11,2.7,45,300200,'ask',unixepoch());")?;
+        let mut movement = jump(31001181, 31002238, now());
+        movement.ship_type = Some(644);
+        movement.ship_item = Some(123);
+        assert!(infer_passage(&db, -11, movement, "Typhoon", 100600)?);
+        let first = crate::ships::pending(&db, -1)?;
+        assert_eq!(first.len(), 1);
+        std::mem::swap(&mut movement.from, &mut movement.to);
+        movement.at += 20;
+        assert!(infer_passage(&db, -11, movement, "Typhoon", 100600)?);
+        let both = crate::ships::pending(&db, -1)?;
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], first[0]);
+        assert_eq!(both[1]["from"], first[0]["to"]);
+        assert_eq!(both[1]["to"], first[0]["from"]);
+        for (index, hot) in [(1, true), (0, false)] {
+            let choice = crate::ships::Confirmation {
+                jumps: vec![both[index]["id"].as_i64().unwrap()],
+                hot,
+            };
+            assert_eq!(crate::ships::resolve(&mut db, -1, choice)?, 1);
+            assert_eq!(crate::ships::pending(&db, -1)?, &first[..index]);
+        }
+        assert_eq!(
+            db.query_row(
+                "SELECT sum(mass_t) FROM passages WHERE link_id=2",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            550400
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn roller_round_trip_uses_instance_mass_and_preserves_a_single_choice_across_maps() -> Api<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        maps::seed_demo(&mut db)?;
+        let _hub = crate::live::Hub::install(&db)?;
+        db.execute_batch("INSERT INTO maps(id,name,owner_id) VALUES(2,'other',-1);
+            INSERT INTO members VALUES(2,-1,'admin');
+            INSERT INTO tracked VALUES(2,-11,-1);
+            INSERT INTO nodes(map_id,system_id,name,security,class,ordinal)
+              SELECT 2,system_id,name,security,class,ordinal FROM nodes WHERE map_id=1;
+            INSERT INTO links(map_id,a,b,code,kind,lifetime,mass_state,direction,observed_at,signature)
+              SELECT 2,a,b,code,kind,lifetime,mass_state,direction,observed_at,signature FROM links WHERE id=2;
+            INSERT INTO character_ships VALUES(-11,123,23757,1260000,24,1.5,80,1900000,'ask',unixepoch());")?;
+        let a = 31001181;
+        let b = 31002238;
+        for (from, to) in [(a, b), (b, a)] {
+            let mut movement = jump(from, to, now());
+            movement.ship_type = Some(23757);
+            movement.ship_item = Some(123);
+            assert!(infer_passage(&db, -11, movement, "Archon", 1260000)?);
+        }
+        let pending = crate::ships::pending(&db, -1)?;
+        assert_eq!(pending.len(), 2);
+        assert_ne!(pending[0]["id"], pending[1]["id"]);
+        assert_eq!(pending[0]["character_id"], -11);
+        assert_eq!(pending[1]["character_id"], -11);
+        assert_eq!(pending[0]["from"], "J164501");
+        assert_eq!(pending[0]["to"], "J115405");
+        assert_eq!(pending[0]["outbound"], true);
+        assert_eq!(pending[1]["from"], "J115405");
+        assert_eq!(pending[1]["to"], "J164501");
+        assert_eq!(pending[1]["outbound"], false);
+        assert!(crate::ships::pending(&db, -2)?.is_empty());
+        db.execute("DELETE FROM character_ships", [])?;
+        let ids = pending
+            .iter()
+            .map(|p| p["id"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        let confirm = |db: &mut Connection, user, hot| {
+            crate::ships::resolve(
+                db,
+                user,
+                crate::ships::Confirmation {
+                    jumps: ids.clone(),
+                    hot,
+                },
+            )
+        };
+        assert_eq!(confirm(&mut db, -2, true)?, 0);
+        assert_eq!(confirm(&mut db, -1, true)?, 4);
+        assert_eq!(confirm(&mut db, -1, false)?, 0);
+        assert!(crate::ships::pending(&db, -1)?.is_empty());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM links WHERE close_reason='mass'",
+                [],
+                |r| r.get::<_, usize>(0)
+            )?,
+            2
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT sum(mass_t) FROM passages WHERE link_id=2",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            3800000
+        );
+        Ok(())
     }
 
     #[test]

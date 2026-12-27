@@ -1,8 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setLocale } from "../web/i18n.js";
 import { ships } from "../web/ships.js";
-import { routeEntrances, waypointIds, firstTimedJump, shipValues, indexHoles, routePilot, routeArrival, routeDuration, routeLegLabels, routeWarnings, travelTime, warpSeconds } from "../web/travel.js";
+import { routeEntrances, waypointIds, firstTimedJump, shipValues, shipMass, shipSettings, indexHoles, routePilot, routeArrival, routeDuration, routeLegLabels, routeWarnings, travelTime, warpSeconds } from "../web/travel.js";
 
+setLocale("ru");
+test("ship mass can be entered in tonnes, kt and Mt without rounding a jump", () => {
+  for (const value of ["1900000", "1 900 000 т", "1900kt", "1.9 Mt", "1,9мт", "1900 КТ"]) {
+    assert.equal(shipMass(value), 1900000);
+  }
+  for (const value of ["", "-1", "0", "1.01", "1e9", "2tkt", "1001Mt", "NaN"]) {
+    assert.equal(shipMass(value), null);
+  }
+  setLocale("en");
+  assert.equal(shipMass("1,900,000 t"), 1900000);
+  setLocale("ru");
+});
+
+test("the route follows a particular pilot and ship item, using cold mass in every mode", () => {
+  const saved = [{ pilot: 1, item: 12, id: 23757, mass_t: 1260000, hot_mass_t: 1900000, roller_mode: "hot" },
+    { pilot: 1, item: 13, id: 23757, mass_t: 1400000 }];
+  const pilot = { id: 1, ship_type_id: 23757, ship_item_id: 12 };
+  assert.equal(shipSettings(saved, pilot).mass_t, 1260000);
+  assert.equal(shipSettings(saved, { ...pilot, ship_item_id: 13 }).mass_t, 1400000);
+  assert.equal(shipSettings(saved, { ...pilot, id: 2 }), undefined);
+  assert.equal(shipSettings(saved, { ...pilot, ship_type_id: 1 }), undefined);
+  assert.equal(shipSettings(saved, null), undefined);
+});
 const ship = { speed: 5, align: 2.1, velocity: 250 };
 const wh = { id: 31000001, name: "J164501" };
 const exit = { id: 30000001, name: "Auga" };

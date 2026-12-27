@@ -1,7 +1,7 @@
 use super::{Api, App, Connection, Endpoint, bump, now, possible_types, wormholes};
 use rusqlite::{OptionalExtension, Transaction};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -491,7 +491,84 @@ fn close(db: &Connection, link: i64, time: i64, reason: &str) -> Api<()> {
             "link.collapse"
         };
         record(db, link, time, event)?;
+        if reason == "mass" {
+            archive_detached_branch(db, link)?;
+        }
     }
+    Ok(())
+}
+
+// Run once, inside the transaction that closed the hole. Only real, visible
+// map connections count. Route destinations and trade hubs are not pins.
+fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
+    let Some((map, a, b)) = db
+        .query_row(
+            "SELECT l.map_id,l.a,l.b FROM links l JOIN auto_archive_on_collapse USING(map_id)
+         JOIN visible_nodes a ON a.map_id=l.map_id AND a.system_id=l.a
+         JOIN visible_nodes b ON b.map_id=l.map_id AND b.system_id=l.b WHERE l.id=?",
+            [link],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+
+    let mut edges = HashMap::<i64, Vec<i64>>::new();
+    let mut query =
+        db.prepare_cached("SELECT a,b FROM visible_links WHERE map_id=? AND lifetime<>'closed'")?;
+    let mut rows = query.query([map])?;
+    while let Some(row) = rows.next()? {
+        let (left, right) = (row.get(0)?, row.get(1)?);
+        edges.entry(left).or_default().push(right);
+        edges.entry(right).or_default().push(left);
+    }
+    let component = |start| {
+        let mut visited = HashSet::from([start]);
+        let mut stack = vec![start];
+        while let Some(current) = stack.pop() {
+            if let Some(neighbors) = edges.get(&current) {
+                for &next in neighbors {
+                    if visited.insert(next) {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        visited
+    };
+    let left = component(a);
+    if left.contains(&b) {
+        return Ok(());
+    }
+    let right = component(b);
+    // Include offline pilots at their last known location.
+    let protected = db
+        .prepare_cached(
+            "SELECT system_id FROM node_preferences WHERE map_id=?1 AND pinned=1
+         UNION ALL SELECT c.system_id FROM map_tracking t JOIN characters c ON c.id=t.character_id
+         WHERE t.map_id=?1 AND c.system_id IS NOT NULL",
+        )?
+        .query_map([map], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    let detached = match (left.is_disjoint(&protected), right.is_disjoint(&protected)) {
+        (true, false) => left,
+        (false, true) => right,
+        // Never guess which side to discard if both are empty.
+        _ => return Ok(()),
+    };
+    let systems = detached.into_iter().collect::<Vec<_>>();
+    let batch = super::archive_nodes(db, map, None, &systems)?;
+    db.execute(
+        "INSERT INTO mass_deletions(deletion_id,link_id) VALUES(?,?)",
+        (batch.id, link),
+    )?;
     Ok(())
 }
 
@@ -610,6 +687,13 @@ fn reopen(db: &Connection, link: i64, time: i64) -> Api<()> {
         [link],
     )?;
     if changed != 0 {
+        if let Some((map, batch)) = db.query_row(
+            "SELECT d.map_id,d.id FROM mass_deletions md JOIN map_node_deletions d ON d.id=md.deletion_id
+             WHERE md.link_id=? ORDER BY md.deletion_id DESC LIMIT 1",
+            [link], |r| Ok((r.get(0)?,r.get(1)?))
+        ).optional()? {
+            let _ = super::restore_batch(db, map, batch)?;
+        }
         record(db, link, time, "link.reopen")?;
     }
     Ok(())
@@ -1050,6 +1134,117 @@ mod tests {
         assert_eq!(sweep(&mut db, t, false)?, 0);
         assert_eq!(sweep(&mut db, t + 1, false)?, 1);
         assert_eq!(reason(&db, 2)?.as_deref(), Some("time"));
+        Ok(())
+    }
+
+    #[test]
+    fn mass_collapse_archives_one_branch_and_correction_restores_only_that_batch() -> Api<()> {
+        let db = fixture()?;
+        db.execute_batch(
+            "INSERT INTO auto_archive_on_collapse VALUES(1);
+            UPDATE node_preferences SET pinned=1 WHERE system_id=31001181;
+            UPDATE links SET total_mass_t=1000000 WHERE id=2;
+            INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at,source)
+            VALUES(2,'Pilot','Archon',1100000,0,unixepoch(),'esi');",
+        )?;
+        let passage = db.last_insert_rowid();
+        let hidden = || -> Api<Vec<i64>> {
+            Ok(db.prepare("SELECT system_id FROM map_node_deletion_items WHERE restored_at IS NULL ORDER BY system_id")?
+                .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        check_mass(&db, 2, now())?;
+        check_mass(&db, 2, now())?;
+        assert_eq!(hidden()?, [31001753, 31002238]);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM mass_deletions", [], |r| r
+                .get::<_, i64>(0))?,
+            1
+        );
+        assert!(maps::check_link(&db, 1, 2, true).is_ok());
+        assert!(maps::check_link(&db, 1, 2, false).is_err());
+        let fix = |mass_t, expected_mass_t, source: &str| {
+            PassageCorrection {
+                mass_t,
+                expected_mass_t,
+                expected_source: source.into(),
+            }
+            .save(&db, 1, 2, passage)
+        };
+        fix(1000000, 1100000, "esi")?;
+        assert!(hidden()?.is_empty());
+        assert!(maps::check_link(&db, 1, 5, false).is_ok());
+        fix(1100000, 1000000, "manual")?;
+        let batch = db.query_row("SELECT max(deletion_id) FROM mass_deletions", [], |r| {
+            r.get(0)
+        })?;
+        assert_eq!(maps::restore_batch(&db, 1, batch)?.0, 2);
+        assert_eq!(reason(&db, 2)?.as_deref(), Some("mass"));
+        maps::archive_nodes(&db, 1, -1, &[31001753])?;
+        fix(1000000, 1100000, "manual")?;
+        assert_eq!(hidden()?, [31001753]);
+        Ok(())
+    }
+
+    #[test]
+    fn collapse_policy_respects_pins_paths_and_last_known_pilots_but_not_hubs() -> Api<()> {
+        for (setup, reason, removed) in [
+            ("", "mass", 2),
+            ("DELETE FROM auto_archive_on_collapse", "mass", 0),
+            ("", "time", 0),
+            (
+                "UPDATE node_preferences SET pinned=1 WHERE system_id=31001753",
+                "mass",
+                0,
+            ),
+            (
+                "UPDATE characters SET system_id=31001753,online=1 WHERE id=-11",
+                "mass",
+                0,
+            ),
+            (
+                "UPDATE characters SET system_id=31001753,online=0 WHERE id=-11",
+                "mass",
+                0,
+            ),
+            (
+                "UPDATE links SET a=31001753,b=31001181 WHERE id=6",
+                "mass",
+                0,
+            ),
+            (
+                "UPDATE links SET a=31001753,b=30002510 WHERE id=7",
+                "mass",
+                3,
+            ),
+            (
+                "UPDATE links SET a=31001753,b=30002510 WHERE id=7;
+              UPDATE node_preferences SET pinned=1 WHERE system_id=30002510",
+                "mass",
+                0,
+            ),
+            (
+                "DELETE FROM tracked; UPDATE node_preferences SET pinned=0",
+                "mass",
+                0,
+            ),
+            (
+                "UPDATE links SET a=31002238,b=31001181 WHERE id=2",
+                "mass",
+                2,
+            ),
+        ] {
+            let db = fixture()?;
+            db.execute_batch(
+                "INSERT INTO auto_archive_on_collapse VALUES(1);
+                UPDATE node_preferences SET pinned=1 WHERE system_id=31001181;",
+            )?;
+            db.execute_batch(setup)?;
+            close(&db, 2, now(), reason)?;
+            let n = db.query_row("SELECT count(*) FROM map_node_deletion_items", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            assert_eq!(n, removed, "{setup} ({reason})");
+        }
         Ok(())
     }
 

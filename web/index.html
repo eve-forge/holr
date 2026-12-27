@@ -6,14 +6,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0a1017">
   <title>HOLR · Карты EVE Online</title>
+  <link rel="icon" type="image/svg+xml" href="/holr.svg">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/bootstrap.js"></script>
 </head>
 <body>
+  <section id="window-size" role="status">
+    <img class="brand-mark large" src="/holr.svg" alt="">
+    <h1>Увеличьте размер окна</h1>
+    <p>Для работы с HOLR нужно окно не меньше 960 × 640 пикселей.</p>
+  </section>
   <header class="topbar">
-    <a href="/" class="brand" aria-label="HOLR">
-      <span class="brand-mark" aria-hidden="true">◈</span><span>HOLR</span>
-    </a>
+    <div class="brand-block">
+      <a href="/" class="brand" aria-label="HOLR">
+        <img class="brand-mark" src="/holr.svg" alt=""><span>HOLR</span>
+      </a>
+      <button id="release-notes" type="button" aria-haspopup="dialog" title="Что нового">v{{VERSION}}</button>
+    </div>
     <div id="map-actions" class="toolbar-actions" hidden>
       <h1 id="map-name" class="truncate"></h1>
       <time id="tq-start" hidden></time>
@@ -23,7 +32,10 @@
       <button id="deleted-systems" class="button quiet toolbar-icon" type="button" aria-label="Удалённые" title="Журнал удалённых систем" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
     </div>
     <div class="account">
-      <button id="language-switch" class="button quiet" type="button" aria-label="Switch language" title="Switch language" hidden>RU</button>
+      <label id="language-menu" title="Язык" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>
+        <select id="language-switch" aria-label="Язык"></select>
+      </label>
       <span id="mode" class="mode" hidden></span>
       <div id="character-nav" role="group" aria-label="Мои персонажи" hidden>
         <button id="characters-prev" class="button quiet" type="button" aria-label="Предыдущие персонажи" aria-controls="character-strip" hidden>
@@ -41,7 +53,7 @@
 
   <main id="login" class="login" hidden>
     <div class="login-card">
-      <div class="brand-mark large" aria-hidden="true">◈</div>
+      <img class="brand-mark large" src="/holr.svg" alt="">
       <h1>Карты червоточин</h1>
       <p>Создавайте карты, отмечайте выходы и делитесь разведданными с группой.</p>
       <p>После входа через EVE пилот появится на ваших картах. Вы сможете задавать ему пункт назначения.</p>
@@ -126,6 +138,10 @@
         <canvas id="map-plane" aria-hidden="true"></canvas>
         <canvas id="graph" tabindex="0" aria-label="Карта систем. Двойной клик по системе или связи открывает настройки, по пустому месту — добавление системы. Стрелки переключают системы. Shift+F10 открывает меню. Shift и перетаскивание выделяют рамкой. Delete удаляет выделенные системы. Ctrl+Z отменяет ваше последнее удаление."></canvas>
         <div id="map-cards" aria-hidden="true"></div>
+        <button id="offscreen-system" type="button" hidden>
+          <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2 8h12M9 3l5 5-5 5"/></svg>
+          <span class="truncate"></span>
+        </button>
         <div id="orbit-start" aria-hidden="true" hidden></div>
         <div id="selection-box" class="selection-box" aria-hidden="true" hidden></div>
         <div id="map-empty" class="map-empty" hidden><div aria-hidden="true">◎</div><h2>Начните с опорной системы</h2><p id="map-empty-text"></p><button id="empty-action" class="button primary" type="button"></button></div>
@@ -206,14 +222,37 @@
     </section>
   </main>
 
+  <section id="pilot-ship" popover aria-label="Текущий корабль"></section>
+  <dialog id="rolling" class="floating" aria-labelledby="rolling-heading" aria-describedby="rolling-note">
+    <div class="dialog-heading">
+      <h2 id="rolling-heading"></h2>
+      <div id="rolling-note" class="source">До подтверждения учитывается Cold</div>
+      <button id="rolling-fold" type="button" class="icon-button" aria-label="Свернуть" title="Свернуть" autofocus>−</button>
+    </div>
+    <div id="rolling-jumps"></div>
+    <div class="form-error" role="alert" hidden></div>
+  </dialog>
+  <button id="rolling-resume" type="button" class="button small" aria-controls="rolling" aria-haspopup="dialog" hidden></button>
   <div id="map-pilot-popup" class="map-pilot-popup" aria-label="Пилоты в системе" role="region" hidden></div>
   <dialog id="dialog">
     <div id="dialog-body">
       <div id="map-settings">
         <label class="tracking-toggle"><input type="checkbox" name="require_tracking">Обязательное отслеживание всех персонажей на карте</label>
+        <label class="tracking-toggle"><input type="checkbox" name="auto_archive_on_collapse" aria-describedby="collapse-hint">Удалять пустые ветки при схлопывании по массе</label>
+        <p id="collapse-hint" class="dialog-note">Сохраняются ветки с закреплёнными системами или отслеживаемыми пилотами, включая офлайн. Восстановить ветку можно в «Удалённых системах».</p>
         <p class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions" id="delete-map-actions" hidden>
+          <button type="button" id="delete-map" class="button danger small">Удалить карту</button>
+        </div>
       </div>
     </div>
+  </dialog>
+  <dialog id="rally-alert" role="alertdialog" aria-labelledby="rally-heading" aria-describedby="rally-targets">
+    <div class="dialog-heading">
+      <h2 id="rally-heading"><span aria-hidden="true">◎</span> RALLY</h2>
+      <button id="rally-close" type="button" class="icon-button" aria-label="Закрыть" autofocus>×</button>
+    </div>
+    <div id="rally-targets" aria-live="polite"></div>
   </dialog>
   <section id="link-settings" class="link-settings" role="dialog" aria-label="Настройки связи" hidden></section>
   <div id="context-menu" class="context-menu" role="menu" aria-label="Действия на карте" hidden></div>

@@ -1,7 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setLocale } from "../web/i18n.js";
 import { bindCamera, branchTarget, cameraBindings, cameraDrag, cameraGestures, cardHeight, cardWidth, chainIndex, hopDistances, isolatedChains, isolatedRoots, k162End, wormholeMassRange, wormholeLifetime, remainingLifetime, wormholeTypeLabel,
-  dragScene, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, orbitAngles, orbitAspect, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, transitionScene, treeLayout, visibleEdge, zoomAt } from "../web/layout.js";
+  dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, orbitAngles, orbitAspect, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, transitionScene, treeLayout, visibleEdge, zoomAt } from "../web/layout.js";
+
+setLocale("ru");
+
+test("offscreen selection stays on the correct usable edge and avoids occupied space", () => {
+  const area = { left: 8, top: 100, right: 508, bottom: 400 };
+  const marker = (x, y, clear = () => true) => edgeIndicator({ x, y }, area, 100, 28, clear);
+  assert.equal(marker(-70, 250).left, 8);
+  assert.equal(marker(650, 250).right, 508);
+  assert.equal(marker(258, -100).top, 100);
+  assert.equal(marker(258, 800).bottom, 400);
+  assert.equal(marker(650, 250).angle, 0);
+  const moved = marker(650, 250, box => box.bottom < 230 || box.top > 270);
+  assert.equal(moved.right, 508);
+  assert.ok(moved.bottom < 230 || moved.top > 270);
+  const diagonal = marker(-900, -900);
+  assert.ok(diagonal.left >= area.left && diagonal.top >= area.top);
+  assert.ok(diagonal.angle < -Math.PI / 2);
+});
 
 test("capacity respects the selected type, saved mass and ambiguous candidates", () => {
   const totals = { A: 2_000_000, B: 3_300_000, C: 2_000_000 };

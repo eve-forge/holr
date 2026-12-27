@@ -1,9 +1,9 @@
 import { t, locale, pluralIndex, takeInitialSession, inputNumber, massNumberText } from "./i18n.js";
 import { bindCamera, branchKey, branchTarget, cameraBindings, cameraDrag, cameraGestures, cardWidth, cardHeight, chainIndex, chainTracks, isolatedRoots, isolatedChains, k162End, wormholeCode, wormholeMassRange, wormholeLifetime, remainingLifetime, wormholeTypeLabel,
-  dragScene, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
+  dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
 
 import { ships } from "./ships.js";
-import { assumedAu, routePilot, shipValues, indexHoles, routeWarnings, travelTime,
+import { assumedAu, routePilot, shipValues, shipMass, shipSettings, indexHoles, routeWarnings, travelTime,
   routeDuration, routeArrival, routeLegLabels, routeEntrances, waypointIds } from "./travel.js";
 
 const $ = (id) => document.getElementById(id);
@@ -184,6 +184,22 @@ function checkBuild(response) {
   if (build && build !== pageBuild) $("update-notice").hidden = false;
 }
 $("reload-app").addEventListener("click", () => location.reload());
+const releaseNotes = $("release-notes");
+releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " + releaseNotes.textContent);
+releaseNotes.addEventListener("click", () => {
+  const list = elem("ul", "release-list");
+  for (const note of [
+    t("В настройках карты можно включить удаление пустых веток при схлопывании по массе."),
+    t("Наведите на свой портрет, чтобы настроить корабль для маршрутов и учёта массы проходов."),
+    t("Нажмите на стрелку с названием системы у края карты, чтобы вернуть выбранную систему в центр."),
+    t("Повторное добавление системы переносит камеру к её карточке."),
+    t("Полоса прокрутки больше не меняет ширину строк в левой панели."),
+    t("Пинг RALLY виден две минуты. Из уведомления можно перейти к системе даже на другой карте."),
+    t("Создатель карты может удалить её в настройках."),
+    t("По умолчанию выбран английский язык. Сменить язык можно в верхнем меню."),
+  ]) list.append(elem("li", "", note));
+  openDialog(t("Что нового") + " · HOLR " + releaseNotes.textContent, { child: list });
+});
 
 async function api(path, options = {}) {
   const headers = {};
@@ -271,6 +287,82 @@ async function loadMapList(select) {
   }
 }
 
+// Identify the sending tab, including when several clients share one account.
+const rallyClient = crypto.getRandomValues(new Uint32Array(1))[0];
+const rallyAlert = $("rally-alert");
+const rallyTargets = $("rally-targets");
+const rallyKey = (map, system) => "rally-" + map + "-" + system;
+const rallyStorage = () => "holr.rallies." + state.me.user.id;
+const activeRallies = new Map();
+const hasRally = (system) => activeRallies.size > 0 && activeRallies.has(rallyKey(state.mapId, system));
+let rallyTimer;
+$("rally-close").addEventListener("click", () => rallyAlert.close());
+rallyAlert.addEventListener("close", () => {
+  if (!rallyAlert.open) rallyTargets.replaceChildren();
+});
+
+// Each tab owns its deadlines. Refreshing the map or dismissing the alert
+// must not extend a ping, and expiry sends no request.
+function scheduleRallyExpiry() {
+  clearTimeout(rallyTimer);
+  const now = Date.now();
+  let next = Infinity;
+  for (const [key, until] of activeRallies) {
+    if (until > now) next = Math.min(next, until);
+    else {
+      activeRallies.delete(key);
+      $(key)?.remove();
+    }
+  }
+  if (!rallyTargets.childElementCount) rallyAlert.close();
+  if (activeRallies.size) {
+    sessionStorage.setItem(rallyStorage(), JSON.stringify([...activeRallies]));
+    rallyTimer = setTimeout(scheduleRallyExpiry, next - now);
+  } else sessionStorage.removeItem(rallyStorage());
+  if (selectedNode()) renderInspector();
+  queueDraw();
+}
+
+function showRally(ping, own = false) {
+  const key = rallyKey(ping.map, ping.system);
+  $(key)?.remove();
+  if (ping.active) activeRallies.set(key, Date.now() + 120_000);
+  else activeRallies.delete(key);
+  scheduleRallyExpiry();
+  if (!ping.active || own) return;
+  const row = elem("div", "rally-target");
+  row.id = key;
+  const details = elem("div");
+  details.append(elem("strong", "", ping.name),
+    elem("p", "dialog-note", t("Карта") + " · " + ping.map_name),
+    elem("p", "dialog-note", t("Пилот") + " · " + ping.actor));
+  row.append(details, button(t("Показать на карте"), "button primary", () => {
+    rallyAlert.close();
+    runAction(() => goToRally(ping));
+  }));
+  rallyTargets.append(row);
+  if (!rallyAlert.open) {
+    clearPointer();
+    rallyAlert.showModal();
+  }
+}
+
+async function toggleRally(system) {
+  const map = state.mapId;
+  const active = !hasRally(system);
+  await api(mapUrl("/nodes/" + system), { method: "PATCH", body: { rally: active, rally_client: rallyClient } });
+  showRally({ map, system, active }, true);
+}
+
+async function goToRally({ map, system }) {
+  if (state.mapId !== map) await switchMap(map);
+  else if (!nodeById(system)) await refreshAfterEdit();
+  if (state.mapId !== map || !nodeById(system) || !hasRally(system)) return notify(t("Пинг RALLY больше недоступен."));
+  $("dialog").close();
+  closeContextMenu();
+  revealSystem(system);
+}
+
 let socket, retryTimer, snapshotRetry, failures = 0;
 function connectLive() {
   clearTimeout(retryTimer);
@@ -279,17 +371,26 @@ function connectLive() {
   old?.close();
   const url = new URL("/api/live", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("client", rallyClient);
   if (state.mapId !== null) url.searchParams.set("map", state.mapId);
   const connection = socket = new WebSocket(url);
   const generation = state.generation;
   connection.onmessage = ({ data }) => {
     if (socket !== connection || generation !== state.generation) return;
+    if (data.startsWith("{")) {
+      const event = JSON.parse(data);
+      if (event.type === "rally") showRally(event);
+      return;
+    }
     if (data === "ready") failures = 0;
     if (data === "reset") {
       switchMap(null).then(() => loadMapList()).catch(handleSyncError);
       return;
     }
-    if (data === "list" || data === "ready") loadMapList().catch(handleSyncError);
+    if (data === "list" || data === "ready") {
+      loadMapList().catch(handleSyncError);
+      refreshCharacters().catch(handleSyncError);
+    }
     if (data === "map" || data === "ready") refresh().catch(handleSyncError);
   };
   connection.onclose = () => {
@@ -847,6 +948,27 @@ function setChainHidden(system, hidden) {
   } else $("toast").hidden = true;
 }
 
+function chainButton(system) {
+  const active = state.chain === system.id;
+  const row = button("", "list-button" + (active ? " active" : ""), () => openChain(system.id));
+  row.setAttribute("aria-pressed", String(active));
+  const badge = elem("span", "system-class", system.class);
+  badge.style.color = systemClassInk[system.class] || "";
+  const name = elem("span", "chain-name");
+  name.append(elem("span", "truncate", system.label || system.name));
+  const color = statusColors[system.status];
+  if (color) {
+    const dot = elem("span", "chain-status");
+    dot.style.backgroundColor = color;
+    dot.title = systemStatuses[system.status];
+    dot.setAttribute("aria-hidden", "true");
+    name.append(dot);
+    row.setAttribute("aria-description", systemStatuses[system.status]);
+  }
+  row.append(badge, name);
+  return row;
+}
+
 function renderIsolated() {
   const list = $("isolated-list");
   $("isolated-card").hidden = !state.isolated.size;
@@ -859,17 +981,13 @@ function renderIsolated() {
   list.append(track);
   for (const [id, pilots] of state.isolated) {
     const system = nodeById(id);
-    const active = state.chain === id;
-    const row = button("", "list-button" + (active ? " active" : ""), () => openChain(id));
+    const row = chainButton(system);
     row.dataset.isolated = id;
-    row.setAttribute("aria-pressed", String(active));
-    const badge = elem("span", "system-class", system.class);
-    badge.style.color = systemClassInk[system.class] || "";
     const online = pilots.filter(p => pilotStatus(p) === "online").length;
     const counts = pilotCounts(online, pilots.length - online, t("по последней позиции"));
     row.title = system.name + t(" · Разрыв ") + dateTime.format(system.last_cut_at * 1000)
       + "\n" + pilots.map(p => p.name + " · " + systemName(p.system_id) + " · " + pilotStatuses[pilotStatus(p)]).join("\n");
-    row.append(badge, elem("span", "truncate", system.label || system.name), counts);
+    row.append(counts);
     const hide = button("×", "route-remove", () => setChainHidden(system, true));
     hide.dataset.hideChain = id;
     hide.title = t("Скрыть до следующего разрыва");
@@ -914,8 +1032,7 @@ function renderList() {
   list.append(track);
   for (const id of index.order.keys()) {
     const system = systems.get(id);
-    const active = state.chain === system.id;
-    const row = button("", "list-button" + (active ? " active" : ""), () => openChain(system.id));
+    const row = chainButton(system);
     row.title = t("Открыть цепочку ") + system.name + (system.label ? " · " + system.label : "");
     if (canAdmin() && systems.size > 1) {
       row.title += t("\nПеретащите строку или нажмите Alt + ↑/↓");
@@ -930,12 +1047,9 @@ function renderList() {
       openContextMenu({ type: "node", id: system.id }, event.clientX, event.clientY, row);
     });
     row.dataset.system = system.id;
-    row.setAttribute("aria-pressed", String(active));
-    const badge = elem("span", "system-class", system.class);
-    badge.style.color = systemClassInk[system.class] || "";
     const ordinal = elem("span", "ordinal truncate", systemLabel(system));
     ordinal.style.color = statusColors[system.status] || "";
-    row.append(ordinal, badge, elem("span", "truncate", system.label || system.name));
+    row.prepend(ordinal);
     const online = onlineCount(system.id);
     if (online) {
       const counts = pilotCounts(online);
@@ -1221,10 +1335,10 @@ function systemSuggestions(control, exclude) {
   autocomplete(control, { local: () => state.map.nodes, remote: searchSystems, exclude });
 }
 
-async function resolveSystem(value) {
+async function resolveSystem(value, local = []) {
   const query = value.trim().toLowerCase();
-  const results = await searchSystems(query);
-  const match = results.find((entry) => entry.name.toLowerCase() === query || String(entry.id) === query);
+  const exact = (entry) => entry.name.toLowerCase() === query || String(entry.id) === query;
+  const match = local.find(exact) ?? (await searchSystems(query)).find(exact);
   if (!match) throw new Error(t("Выберите систему из подсказок или введите её полное название."));
   return match;
 }
@@ -1309,13 +1423,16 @@ function updateTravel() {
   const hull = shipById.get(type);
   const name = selected?.name || pilot?.ship || hull?.name || (type ? t("Тип #") + type : "");
   const last = !selected && type && pilotStatus(pilot) !== "online" ? t("Последний корабль") : "";
-  if (travel && travel.type === type && travel.pilot?.id === pilot?.id && travel.name === name &&
-      travel.last === last && Date.now() < travel.retry) return;
-  const values = type && choice?.id === type && (!choice.pilotId || choice.pilotId === pilot?.id)
+  const configured = shipSettings(state.me.ships, pilot);
+  const manual = type && choice?.id === type && (!choice.pilotId || choice.pilotId === pilot?.id)
     && shipValues(choice.speed, choice.mass_t);
-  const current = travel = { type, name, pilot, last, hull, values, retry: Infinity };
+  const values = configured || (manual && { ...manual,
+    ...(choice.align && choice.velocity && { align: choice.align, velocity: choice.velocity }) });
+  const key = JSON.stringify([type, pilot?.id, pilot?.ship_item_id, name, last, values]);
+  if (travel?.key === key && Date.now() < travel.retry) return;
+  const current = travel = { type, name, pilot, last, hull, values, retry: Infinity, key };
   refreshTravel();
-  if (!type || selected) return;
+  if (!type || selected || (configured && hull)) return;
   api("/api/ships/" + type + "/travel").then(({ body }) => {
     if (travel !== current) return;
     current.hull = { ...body, id: type, name };
@@ -1324,7 +1441,7 @@ function updateTravel() {
 }
 
 function travelShip() {
-  return travel.hull && { ...travel.hull, ...travel.values };
+  return travel?.hull && { ...travel.hull, ...travel.values };
 }
 
 function travelLabel() {
@@ -1347,18 +1464,16 @@ $("travel-ship").addEventListener("click", shipDialog);
 function shipDialog() {
   const box = openDialog(t("Корабль для маршрута"));
   let hull = travel.hull, pilot = travel.pilot;
-  const reset = button(t("По корпусу"), "button quiet", () => selectHull(hull, pilot));
+  const reset = button(t("По корпусу"), "button quiet", () => selectHull(hull, null));
   const { form, finish } = dialogForm(box, t("Применить"), () => {
     if (!hull) throw new Error(t("Выберите корабль из списка."));
-    const values = shipValues(speed.value, mass.value);
-    if (!values) throw new Error(t("Укажите скорость от 0,1 до 100 AU/с и положительную массу в тоннах."));
-    if (pilot && hull.id !== myCharacters().find(p => p.id === pilot.id)?.ship_type_id) {
+    const values = travelInputs(speed, mass, align, velocity);
+    const current = state.me.characters.find(p => p.id === pilot?.id);
+    if (pilot && follow.checked && (hull.id !== current?.ship_type_id || pilot.ship_item_id !== current?.ship_item_id)) {
       throw new Error(t("Корабль чара изменился. Выберите его заново."));
     }
-    const changed = values.speed !== hull.speed || values.mass_t !== hull.mass_t;
-    localStorage.setItem(travelKey(), JSON.stringify({
-      id: hull.id, auto: Boolean(pilot), pilotId: pilot?.id, ...(changed && values)
-    }));
+    localStorage.setItem(travelKey(), JSON.stringify(pilot && follow.checked
+      ? { auto: true, pilotId: pilot.id } : { id: hull.id, auto: false, ...values }));
     travel = null;
     updateTravel();
   }, reset);
@@ -1407,21 +1522,49 @@ function shipDialog() {
   });
   picker.append(main, menu);
   form.append(picker);
+  const follow = input("", { type: "checkbox" });
+  const followRow = elem("label", "tracking-toggle");
+  followRow.append(follow, t("Следовать за сменой корабля"));
+  follow.addEventListener("change", () => {
+    if (follow.checked) selectHull(hull, pilot);
+  });
+  const saved = elem("select");
+  saved.setAttribute("aria-label", t("Настроенные корабли"));
+  saved.append(option("", t("Настроенные корабли")));
+  const entries = (state.me.ships || []).filter(s => shipById.has(s.id));
+  for (const [i, s] of entries.entries()) {
+    const owner = state.me.characters.find(c => c.id === s.pilot);
+    saved.append(option(String(i), [owner?.name, shipById.get(s.id).name, "#" + s.item, formatTonnes(s.mass_t)].join(" · ")));
+  }
+  saved.hidden = !entries.length;
+  saved.addEventListener("change", () => {
+    const s = entries[saved.value];
+    if (s) selectHull(shipById.get(s.id), null, s);
+    saved.value = "";
+  });
+  form.append(followRow, saved);
   const fields = elem("div", "dialog-grid");
   const speed = field(fields, t("Варп, AU/с"), input("", { inputMode: "decimal", required: true }));
   const mass = field(fields, t("Масса, т"), input("", { inputMode: "decimal", required: true }));
+  const align = field(fields, t("Выход в варп, с"), input("", { inputMode: "decimal", required: true }));
+  const velocity = field(fields, t("Скорость, м/с"), input("", { inputMode: "decimal", required: true }));
+  fields.addEventListener("input", () => { follow.checked = false; });
   form.append(fields);
   finish();
 
-  function selectHull(next, follow, values = next) {
+  function selectHull(next, character, values = shipSettings(state.me.ships, character) || next) {
     hull = next;
-    pilot = follow;
+    pilot = character;
+    followRow.hidden = !pilot;
+    follow.checked = Boolean(pilot);
     caption.textContent = pilot ? t("Корпус · ") + pilot.name : t("Корпус");
     caption.title = caption.textContent;
     if (next) name.value = next.name;
     speed.value = values ? inputNumber(values.speed) : "";
     mass.value = values ? inputNumber(values.mass_t) : "";
-    speed.disabled = mass.disabled = reset.disabled = !next;
+    align.value = values ? inputNumber(values.align) : "";
+    velocity.value = values ? inputNumber(values.velocity) : "";
+    align.disabled = velocity.disabled = speed.disabled = mass.disabled = reset.disabled = !next;
     main.disabled = !state.me.characters.length;
     reset.title = next ? number.format(next.speed) + t(" AU/с · ") + formatTonnes(next.mass_t) : "";
   }
@@ -1849,7 +1992,7 @@ function clearRoutePin() {
 }
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || event.defaultPrevented || $("dialog").open || pointer || chainDrag ||
+  if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]") || pointer || chainDrag ||
       !$("context-menu").hidden || !linkSettings.hidden || (!state.routePin && $("route-preview").hidden)) return;
   event.preventDefault();
   clearRoutePin();
@@ -2209,7 +2352,7 @@ const selectSystemHint = t("Сначала выберите систему на 
 const invalidScanHint = t("Сигнатуры не распознаны. Скопируйте строки из сканера или ID вида ABC-123.");
 
 function applySignatureScan(data, explicit) {
-  if (!data || data.files.length || pointer || chainDrag || $("dialog").open ||
+  if (!data || data.files.length || !$("workspace").clientHeight || pointer || chainDrag || document.querySelector("dialog[open]") ||
       !linkSettings.hidden || !$("context-menu").hidden || document.querySelector(":popover-open")) return false;
   const text = data.getData("text/plain");
   const scan = scanSignatures(text);
@@ -2536,7 +2679,7 @@ function renderSystem(node, heading, body) {
   title.append(links);
   heading.append(title);
   const facts = [systemLabel(node), node.label, node.status !== "none" && systemStatuses[node.status],
-    node.rally && "RALLY", systemWeather(node)].filter(Boolean);
+    hasRally(node.id) && "RALLY", systemWeather(node)].filter(Boolean);
   if (facts.length) heading.append(elem("div", "system-detail-facts", [...new Set(facts)].join(" · ")));
   const info = elem("dl", "system-info");
   function detail(label, content) {
@@ -2778,8 +2921,8 @@ function renderLink(link, heading, body) {
   const { box: log, content } = foldableSection("passages", t("Проходы"), add);
   log.classList.add("link-inspector-log");
   if (link.count) {
-    const prefix = link.manual_count < link.count ? "≈" : "";
-    const total = elem("span", "link-passage-summary", link.count + " · " + passageMassText(link.passed_t, !!prefix));
+    const prefix = link.has_estimate ? "≈" : "";
+    const total = elem("span", "link-passage-summary", link.count + " · " + passageMassText(link.passed_t, link.has_estimate));
     total.title = countText(link.count, [t("проход"), t("прохода"), t("проходов")]) + " · " + prefix + formatTonnes(link.passed_t);
     log.querySelector("h3").after(total);
   }
@@ -2805,7 +2948,7 @@ function passageRows(link, data, a, b, reload) {
     pilot.title = passage.character_name;
     const ship = elem("span", "link-passage-ship", passage.ship);
     ship.title = passage.ship;
-    const estimated = passage.source === "esi";
+    const estimated = passage.estimated;
     const text = passageMassText(passage.mass_t, estimated);
     const mass = canEditMap()
       ? button(text, "link-passage-mass", () => editPassageMass(link, passage, mass, reload))
@@ -2827,7 +2970,7 @@ function passageRows(link, data, a, b, reload) {
 }
 
 function archivedPassages(entry) {
-  const box = openDialog(entry.target);
+  const box = openDialog(entry.target, { floating: true });
   const link = { id: entry.details.link_id };
   const [a, b] = entry.target.split(" ↔ ");
   const note = elem("p", "dialog-note");
@@ -2978,7 +3121,7 @@ function loadSelectionData() {
   if (node) loadKillFeed(node.id);
   if (node && !$("inspector").hidden) loadSystemLocation(node.id);
   // An ESI passage may be corrected in place without increasing the count.
-  const key = link && [link.id, link.count, link.manual_count, link.passed_t].join(":");
+  const key = link && [link.id, link.count, link.manual_count, link.passed_t, link.has_estimate].join(":");
   if (!$("inspector").hidden && link && link.kind !== "gate" && (state.passage?.key !== key || state.passage.error)) {
     const id = link.id;
     const generation = state.generation;
@@ -2994,9 +3137,12 @@ function loadSelectionData() {
   }
 }
 
-function openDialog(title, ...children) {
+function openDialog(title, { child, floating = false } = {}) {
   closeContextMenu();
   const dialog = $("dialog");
+  if (dialog.open && dialog.classList.contains("floating") !== floating) dialog.close();
+  dialog.classList.toggle("floating", floating);
+  resetDialogPosition(dialog);
   const content = $("dialog-body");
   const header = elem("div", "dialog-heading");
   const heading = elem("h2", "", title);
@@ -3005,8 +3151,12 @@ function openDialog(title, ...children) {
   const close = button("×", "icon-button", () => dialog.close());
   close.setAttribute("aria-label", t("Закрыть"));
   header.append(heading, close);
-  content.replaceChildren(header, ...children);
-  if (!dialog.open) dialog.showModal();
+  content.replaceChildren(header);
+  if (child) content.append(child);
+  if (floating) {
+    enablePanelDrag(dialog, header);
+    showFloating(dialog);
+  } else if (!dialog.open) dialog.showModal();
   return content;
 }
 
@@ -3132,6 +3282,7 @@ const eventNames = {
   "tracking.add": t("Начато отслеживание"), "tracking.remove": t("Остановлено отслеживание"),
   "access.grant": t("Выдан доступ"), "access.role": t("Изменена роль"), "access.revoke": t("Отозван доступ"),
   "access.restrict": t("Включено обязательное отслеживание"), "access.relax": t("Снято обязательное отслеживание"),
+  "map.archive_on": t("Включено автоудаление пустых веток"), "map.archive_off": t("Выключено автоудаление пустых веток"),
 };
 const detailLabels = {
   added: t("Добавлено"), removed: t("Удалено"), identified: t("Распознано"), restored: t("Восстановлено"), signature_type: t("Тип"),
@@ -3313,7 +3464,8 @@ function deletionsDialog() {
       for (const entry of entries) {
         const names = entry.systems.map(system => system.name).join(", ");
         const timestamp = dateTime.format(entry.deleted_at * 1000);
-        const item = row(names, [timestamp, entry.deleted_by].filter(Boolean).join(" · "));
+        const reason = entry.collapsed ? t("Схлопывание по массе") : entry.deleted_by;
+        const item = row(names, [timestamp, reason].filter(Boolean).join(" · "));
         item.classList.add("deletion-row");
         const pending = entry.systems.filter((system) => !system.restored).length;
         const restored = elem("span", "source", t("Восстановлено"));
@@ -3354,8 +3506,13 @@ function deletionsDialog() {
   loadPage();
 }
 
+function revealSystem(id) {
+  if (state.chain !== null && !state.layout.points.has(id)) openChain(null, { type: "node", id });
+  focusSystem(id, true);
+}
+
 function nodeDialog(node) {
-  const box = openDialog(node ? t("Настройки системы") : t("Добавить систему"));
+  const box = openDialog(node ? t("Настройки системы") : t("Добавить систему"), { floating: Boolean(node) });
   const map = state.mapId;
   const path = mapUrl(node ? "/nodes/" + node.id : "/nodes");
   const fields = () => [["label", alias], ["custom_label", label], ["description", description]];
@@ -3367,16 +3524,23 @@ function nodeDialog(node) {
     }
     if (node && !Object.keys(body).length) return;
     if (!node) {
-      body.system_id = (await resolveSystem(name.value)).id;
+      body.system_id = (await resolveSystem(name.value, state.map.nodes)).id;
       if (!$("dialog").open || !form.isConnected || state.mapId !== map) return;
+      if (nodeById(body.system_id)) return revealSystem(body.system_id);
     }
-    await api(path, { method: node ? "PATCH" : "POST", body });
+    let conflict;
+    try {
+      await api(path, { method: node ? "PATCH" : "POST", body });
+    } catch (error) {
+      // Another editor may have added the system since our last snapshot.
+      if (node || error.status !== 409) throw error;
+      conflict = error;
+    }
     if (state.mapId !== map) return;
     await refreshAfterEdit();
-    if (!node && state.mapId === map && nodeById(body.system_id)) {
-      if (state.chain !== null) openChain(null, { type: "node", id: body.system_id });
-      focusSystem(body.system_id, true);
-    }
+    if (node || state.mapId !== map) return;
+    if (nodeById(body.system_id)) revealSystem(body.system_id);
+    else if (conflict) throw conflict;
   });
   form.classList.add("system-settings");
   let name;
@@ -3927,6 +4091,7 @@ async function runAction(action, control) {
 
 // Keep the controls and their listeners when another dialog replaces the body.
 const mapSettings = $("map-settings");
+const deleteMapActions = $("delete-map-actions");
 const policyError = mapSettings.querySelector(".form-error");
 const policies = mapSettings.querySelectorAll("input");
 const requiredTrackingLabel = mapSettings.querySelector('[name="require_tracking"]').labels[0].textContent;
@@ -3952,6 +4117,7 @@ for (const control of policies) {
 }
 
 function syncMapSettings() {
+  deleteMapActions.hidden = state.map.creator !== state.me.user.id;
   for (const control of policies) {
     if (!control.disabled) control.checked = state.map[control.name];
   }
@@ -3961,7 +4127,26 @@ $("map-settings-button").addEventListener("click", () => {
   if (!state.map || !canAdmin()) return;
   policyError.hidden = true;
   syncMapSettings();
-  openDialog(t("Настройки карты · ") + state.map.name, mapSettings);
+  openDialog(t("Настройки карты · ") + state.map.name, { child: mapSettings });
+});
+
+$("delete-map").addEventListener("click", () => {
+  if (state.map?.creator !== state.me.user.id) return;
+  const map = state.mapId;
+  const path = mapUrl();
+  const box = openDialog(t("Удалить карту «") + state.map.name + t("»?"));
+  const cancel = button(t("Отмена"), "button quiet", () => $("map-settings-button").click());
+  const { form, finish, submit } = dialogForm(box, t("Удалить карту"), async () => {
+    if (state.mapId !== map || state.map?.creator !== state.me.user.id) return;
+    await api(path, { method: "DELETE" });
+    if (state.mapId === map) await switchMap(null);
+    await loadMapList();
+    notify(t("Карта удалена."));
+  }, cancel);
+  submit.className = "button danger";
+  form.append(elem("p", "dialog-note", t("Все участники потеряют доступ. Системы, связи и история карты будут удалены без возможности восстановления.")));
+  finish();
+  cancel.focus();
 });
 
 function accessDialog() {
@@ -4112,8 +4297,8 @@ function myCharacters() {
   const pilots = new Map(state.map?.pilots.map(pilot => [pilot.id, pilot]));
   return state.me.characters.map(character => {
     const pilot = pilots.get(character.id);
-    return pilot && (pilot.seen_at || 0) >= (character.seen_at || 0)
-      ? { ...pilot, group: character.group, track_gates: character.track_gates, waypoint: character.waypoint } : character;
+    return pilot && (pilot.seen_at || 0) > (character.seen_at || 0)
+      ? { ...character, ...pilot, group: character.group, track_gates: character.track_gates, waypoint: character.waypoint } : character;
   });
 }
 
@@ -4206,6 +4391,319 @@ async function navigateToCharacter(id) {
   focusSystem(system);
 }
 
+const shipPanel = $("pilot-ship");
+const fitReturnKey = "holr.fitReturn.";
+let shipHoverTimer;
+let shipSave = Promise.resolve();
+
+// EVE can return in another tab. Only keep the selected ship for the PKCE lifetime.
+function takeFitRequest(request) {
+  let match;
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(fitReturnKey)) continue;
+    let pending;
+    try { pending = JSON.parse(localStorage.getItem(key)); } catch {}
+    if (!(pending?.expires > Date.now())) localStorage.removeItem(key);
+    else if (request && key === fitReturnKey + request) {
+      localStorage.removeItem(key);
+      match = pending;
+    }
+  }
+  return match;
+}
+
+function travelInputs(speed, mass, align, velocity) {
+  const values = shipValues(speed.value, shipMass(mass.value) ?? mass.value);
+  const decimal = field => Number(field.value.trim().replace(",", "."));
+  if (!values || !(decimal(align) >= .01 && decimal(align) <= 3600) ||
+      !(decimal(velocity) >= .01 && decimal(velocity) <= 1e6)) throw new Error(t("Проверьте параметры корабля."));
+  return { ...values, align: decimal(align), velocity: decimal(velocity) };
+}
+
+function hideShipLater() {
+  clearTimeout(shipHoverTimer);
+  shipHoverTimer = setTimeout(() => {
+    if (!shipPanel.matches(":hover, :focus-within") && !shipPanel.querySelector(":disabled[data-loading]")) shipPanel.hidePopover();
+  }, 300);
+}
+
+function bindShipPanel(portrait, id) {
+  portrait.setAttribute("aria-controls", shipPanel.id);
+  portrait.addEventListener("pointerenter", event => {
+    clearTimeout(shipHoverTimer);
+    if (event.pointerType === "touch" || shipPanel.matches(":focus-within") ||
+        document.querySelector(":popover-open:not(#pilot-ship)")) return;
+    shipHoverTimer = setTimeout(() => showShip(id), 280);
+  });
+  portrait.addEventListener("pointerleave", hideShipLater);
+  portrait.addEventListener("contextmenu", event => { event.preventDefault(); showShip(id, true); });
+  portrait.addEventListener("keydown", event => {
+    if (event.key === "ArrowDown") { event.preventDefault(); showShip(id, true); }
+  });
+  portrait.addEventListener("click", () => { clearTimeout(shipHoverTimer); shipPanel.hidePopover(); });
+}
+
+shipPanel.addEventListener("pointerenter", () => clearTimeout(shipHoverTimer));
+shipPanel.addEventListener("pointerleave", hideShipLater);
+window.addEventListener("resize", () => shipPanel.hidePopover());
+
+function showShip(id, focus = false, fitResult = null) {
+  const pilot = state.me.characters.find(c => c.id === id);
+  const portrait = characterStrip.querySelector('[data-id="' + id + '"]');
+  if (!pilot || (!portrait && !fitResult)) return;
+  const item = pilot.ship_item_id;
+  const type = pilot.ship_type_id;
+  const hull = shipById.get(type);
+  const identity = { ship_item_id: item, ship_type_id: type };
+  const path = "/api/characters/" + id;
+  const head = elem("div", "pilot-ship-head");
+  const title = elem("div", "truncate");
+  title.append(elem("strong", "", pilot.name), elem("div", "truncate", [pilot.ship || hull?.name, pilot.ship_name].filter(Boolean).join(" · ")));
+  title.title = [pilot.name, pilot.ship, pilot.ship_name, item && "#" + item].filter(Boolean).join(" · ");
+  if (type) head.append(pilotPopupIcon("hull", type));
+  const close = button("×", "icon-button", () => shipPanel.hidePopover());
+  close.setAttribute("aria-label", t("Закрыть"));
+  head.append(title, close);
+  const info = elem("div", "source");
+  info.setAttribute("role", "status");
+  const form = elem("form", "dialog-form");
+  shipPanel.replaceChildren(head, form, info);
+  shipPanel.dataset.pilot = id;
+  shipPanel.dataset.item = item ?? "";
+  const position = () => {
+    const rect = (portrait || $("account-button")).getBoundingClientRect();
+    placeContextMenu(shipPanel, rect.right - shipPanel.offsetWidth, rect.bottom + 5);
+  };
+  shipPanel.showPopover();
+  if (!item || !hull || !["ok", "demo"].includes(pilot.status)) {
+    info.textContent = t("Нет актуальных данных о корабле");
+    position();
+    return;
+  }
+  const fields = elem("div", "dialog-grid");
+  const numeric = name => input("", { name, inputMode: "decimal", autocomplete: "off", maxLength: 24 });
+  const mass = field(fields, t("Масса, т"), numeric("mass_t"));
+  const align = field(fields, t("Выход в варп, с"), numeric("align"));
+  const speed = field(fields, t("Варп, AU/с"), numeric("speed"));
+  const velocity = field(fields, t("Скорость, м/с"), numeric("velocity"));
+  const toggle = elem("label", "tracking-toggle");
+  const roller = input("", { type: "checkbox", name: "roller" });
+  toggle.append(roller, "Roller");
+  const rolling = elem("div", "dialog-grid");
+  const hot = field(rolling, t("Hot, т"), numeric("hot_mass_t"));
+  mass.title = hot.title = "1 900 000 · 1900 kt · 1.9 Mt";
+  const mode = field(rolling, t("При проходе"), choose({ ask: t("Спрашивать"), hot: t("Всегда Hot"), cold: t("Всегда Cold") }, "ask"));
+  const actions = elem("div", "ship-actions");
+  const reset = button(t("Сбросить"), "button quiet small", () => {
+    fill(hull);
+    persist(null);
+  });
+  const read = button(t("Прочитать фит"), "button small", () => readFit());
+  read.title = t("Доступ к имуществу, навыкам и имплантам запрашивается отдельно. Кеш ESI до 1 часа.");
+  const route = button(t("Для маршрутов"), "button primary small", async () => {
+    await shipSave;
+    if (!form.isConnected || info.classList.contains("form-error")) return;
+    localStorage.setItem(travelKey(), JSON.stringify({ auto: true, pilotId: id }));
+    if (state.map) updateTravel();
+    shipPanel.hidePopover();
+    notify(t("Корабль для маршрута") + " · " + pilot.name + " · " + hull.name);
+  });
+  actions.append(reset, read, route);
+  form.append(fields, toggle, rolling, actions);
+  function fill(s) {
+    for (const control of [mass, align, speed, velocity, hot]) {
+      control.value = s[control.name] == null ? "" : inputNumber(s[control.name]);
+    }
+    roller.checked = Boolean(s.roller_mode && s.roller_mode !== "off");
+    rolling.hidden = !roller.checked;
+    mode.value = roller.checked ? s.roller_mode : "ask";
+    hot.required = roller.checked && mode.value !== "cold";
+    position();
+  }
+  function message(text, error = false) {
+    info.textContent = text;
+    info.className = error ? "form-error" : "source";
+    if (error && (!form.isConnected || !shipPanel.matches(":popover-open"))) notify(text);
+  }
+  function persist(settings, note = t("Сохранено")) {
+    message(t("Сохранение…"));
+    shipSave = shipSave.then(async () => {
+      await api(path + "/ship", { method: "PUT", body: { ...identity, settings } });
+      await refreshCharacters();
+      message(note);
+    }).catch(error => message(error.message, true));
+    return shipSave;
+  }
+  function save(note) {
+    try {
+      const values = travelInputs(speed, mass, align, velocity);
+      const cold = shipMass(mass.value);
+      const heated = shipMass(hot.value);
+      if (!cold) throw new Error(t("Введите массу в целых тоннах, kt или Mt."));
+      if (roller.checked && (hot.value || mode.value !== "cold") && (!heated || heated < cold)) throw new Error(t("Укажите Hot не меньше обычной массы."));
+      return persist({ ...values, mass_t: cold, hot_mass_t: heated >= cold ? heated : null,
+        roller_mode: roller.checked ? mode.value : "off" }, note);
+    } catch (error) { message(error.message, true); }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); document.activeElement?.blur(); });
+  form.addEventListener("change", event => {
+    hot.required = roller.checked && mode.value !== "cold";
+    if (event.target === roller) {
+      rolling.hidden = !roller.checked;
+      position();
+      if (hot.required && !hot.value) { hot.focus(); message(t("Укажите массу Hot")); return; }
+    }
+    save();
+  });
+  async function readFit(afterLogin = false) {
+    if (state.me.demo) {
+      message(t("В демо нет входа через EVE. Для чтения фита запустите HOLR с EVE SSO."), true);
+      position();
+      return;
+    }
+    for (const control of form.elements) control.disabled = true;
+    read.dataset.loading = "true";
+    message(t("Загрузка фита…"));
+    try {
+      await shipSave;
+      const { body } = await api(path + "/fit", { method: "POST", body: identity });
+      if (!form.isConnected) return;
+      const note = t("Оценка по фиту · кеш ESI до 1 часа");
+      if (!body.modules) throw new Error(t("ESI не нашла модули. Проверьте фит или введите параметры вручную."));
+      const values = { ...body, roller_mode: roller.checked ? mode.value : "off" };
+      fill(values);
+      if (hot.required && !body.hot_mass_t) {
+        message(t("Не удалось определить Hot. Укажите массу вручную."), true);
+      } else await save(note);
+    } catch (error) {
+      if (error.status === 428 && !afterLogin && form.isConnected) {
+        try {
+          const { body } = await api("/auth/eve?fit=" + id + "&prepare=true");
+          if (!form.isConnected || !shipPanel.matches(":popover-open")) return;
+          localStorage.setItem(fitReturnKey + body.request, JSON.stringify({
+            user: state.me.user.id, id, item, type, expires: Date.now() + 600000
+          }));
+          location.assign(body.url);
+        } catch (failure) { message(failure.message, true); }
+      } else {
+        message(error.message, true);
+      }
+    } finally {
+      for (const control of form.elements) control.disabled = false;
+      delete read.dataset.loading;
+    }
+  }
+  const config = shipSettings(state.me.ships, pilot);
+  fill(config || hull);
+  message(config ? t("Сохранено") + " · " + dateTime.format(config.updated_at * 1000) : t("Параметры корпуса"));
+  if (focus) mass.focus({ preventScroll: true });
+  if (fitResult === "fit") readFit(true);
+  else if (fitResult) {
+    message(fitResult === "fit_wrong"
+      ? t("Выбран другой персонаж. Войдите в EVE за") + " " + pilot.name + "."
+      : t("Не удалось разрешить чтение фита. Повторите вход в EVE."), true);
+    read.textContent = t("Повторить вход");
+    read.focus({ preventScroll: true });
+    position();
+  }
+}
+
+const rollingDialog = $("rolling");
+const rollingResume = $("rolling-resume");
+const rollingError = rollingDialog.querySelector(".form-error");
+let rollingIds = new Set();
+let rollingBusy = false;
+let rollingKey;
+
+function showRolling() {
+  if (rollingDialog.open) return;
+  clearPointer();
+  closeContextMenu();
+  showFloating(rollingDialog);
+}
+enablePanelDrag(rollingDialog, rollingDialog.querySelector(".dialog-heading"));
+rollingResume.addEventListener("click", showRolling);
+$("rolling-fold").addEventListener("click", () => rollingDialog.close());
+
+function renderRolling() {
+  const panel = $("rolling-jumps");
+  const pending = state.me.rolling || [];
+  const pilots = new Map(state.me.characters.map(pilot => [pilot.id, pilot]));
+  const statuses = pending.map(jump => pilotStatus(pilots.get(jump.character_id) || {}));
+  const key = JSON.stringify([pending, statuses]);
+  if (rollingKey === key) return;
+  rollingKey = key;
+  const newJump = pending.some(jump => !rollingIds.has(jump.id));
+  rollingIds = new Set(pending.map(jump => jump.id));
+  rollingResume.hidden = !pending.length;
+  rollingError.hidden = true;
+  if (!pending.length) {
+    rollingDialog.close();
+    resetDialogPosition(rollingDialog);
+    panel.replaceChildren();
+    return;
+  }
+  $("rolling-heading").textContent = rollingResume.textContent = "Rolling · " + pending.length;
+  const scroll = panel.querySelector(".rolling-list")?.scrollTop || 0;
+  const list = elem("ol", "map-pilot-list rolling-list");
+  panel.replaceChildren(list);
+  const buttons = (jumps, cold, hot) => {
+    const group = elem("div", "rolling-actions");
+    for (const [heated, label] of [[false, cold], [true, hot]]) {
+      const control = button(label, "button small", async () => {
+        if (rollingBusy) return;
+        rollingBusy = true;
+        rollingError.hidden = true;
+        for (const action of panel.querySelectorAll("button")) action.disabled = true;
+        try {
+          await api("/api/rolling", { method: "POST", body: { jumps, hot: heated } });
+          await refreshCharacters();
+        } catch (error) {
+          rollingError.textContent = error.message;
+          rollingError.hidden = false;
+          if (!rollingDialog.open) notify(error.message);
+        } finally {
+          rollingBusy = false;
+          for (const action of panel.querySelectorAll("button")) action.disabled = false;
+        }
+      });
+      control.disabled = rollingBusy;
+      group.append(control);
+    }
+    return group;
+  };
+  for (const [index, jump] of pending.entries()) {
+    // The pilot may already have boarded a different ship.
+    const row = pilotRow({
+      id: jump.character_id, name: jump.pilot, ship: jump.ship,
+      ship_type_id: ships.find(hull => hull.name === jump.ship)?.id
+    }, statuses[index]);
+    row.classList.add("rolling-item");
+    const stamp = new Date(jump.time * 1000).toISOString();
+    const time = elem("time", "source", stamp.slice(11, 19));
+    time.dateTime = stamp;
+    time.title = stamp.slice(0, 10) + " " + time.textContent + " UTC";
+    row.append(time);
+    if (jump.code) row.append(elem("span", "rolling-code", jump.code));
+
+    // Keep the same ends of the connection aligned on the return trip.
+    const route = elem("span", "rolling-route");
+    route.title = jump.from + " → " + jump.to;
+    route.setAttribute("role", "img");
+    route.setAttribute("aria-label", route.title);
+    const from = elem("span", "truncate", jump.from);
+    const to = elem("strong", "truncate", jump.to);
+    const arrow = pathIcon(jump.outbound ? "M2 12h20m-7-7 7 7-7 7" : "M22 12H2m7-7-7 7 7 7");
+    if (jump.outbound) route.append(from, arrow, to);
+    else route.append(to, arrow, from);
+    row.append(route, buttons([jump.id], "Cold " + formatTonnes(jump.cold), "Hot " + formatTonnes(jump.hot)));
+    list.append(row);
+  }
+  if (pending.length > 1) panel.append(buttons(pending.map(j => j.id), t("Все Cold"), t("Все Hot")));
+  if (newJump) showRolling();
+  list.scrollTop = newJump ? list.scrollHeight : scroll;
+}
+
 function renderCharacters() {
   const strip = characterStrip;
   const characters = myCharacters();
@@ -4227,6 +4725,7 @@ function renderCharacters() {
     if (!portrait) {
       portrait = button("", "character-avatar", () => runAction(() => navigateToCharacter(id)));
       portrait.dataset.id = id;
+      bindShipPanel(portrait, id);
       portrait.append(elem("span", "", pilot.name.split(/\s+/).slice(0, 2).map(part => part[0]).join("")));
       if (id > 0) {
         const image = elem("img");
@@ -4240,7 +4739,7 @@ function renderCharacters() {
     }
     const title = [pilot.name, pilot.group, characterDetail(pilot)].filter(Boolean).join(" · ");
     portrait.classList.toggle("account-start", index > 0 && visible[index - 1].group !== pilot.group);
-    portrait.title = title;
+    portrait.classList.toggle("configured", Boolean(shipSettings(state.me.ships, pilot)));
     portrait.setAttribute("aria-label", title);
     portrait.dataset.status = pilotStatus(pilot);
     if (strip.children[index] !== portrait) strip.insertBefore(portrait, strip.children[index] || null);
@@ -4250,14 +4749,21 @@ function renderCharacters() {
   updateCharacterArrows();
 }
 
+let characterRequest = 0;
 async function refreshCharacters() {
+  const request = ++characterRequest;
   const current = state.me;
   const { body } = await api("/api/session");
-  if (state.me !== current) return;
+  if (request !== characterRequest) return;
   if (body.user?.id !== current.user.id) return location.reload();
   state.me = body;
   if (state.routeOrigin != null) updateTravel();
   renderCharacters();
+  renderRolling();
+  if (shipPanel.matches(":popover-open")) {
+    const pilot = body.characters.find(c => c.id === Number(shipPanel.dataset.pilot));
+    if (!pilot || String(pilot.ship_item_id ?? "") !== shipPanel.dataset.item) shipPanel.hidePopover();
+  }
   queueDraw();
   $("dialog-body").querySelector(".account-characters")?.dispatchEvent(new Event("session-update"));
 }
@@ -4743,6 +5249,13 @@ const cardLayer = $("map-cards");
 const orbitStart = $("orbit-start");
 const pilotPopup = $("map-pilot-popup");
 const mapView = $("map-view");
+const offscreenSystem = $("offscreen-system");
+offscreenSystem.addEventListener("click", () => {
+  const node = selectedNode();
+  if (!node) return;
+  canvas.focus({ preventScroll: true });
+  focusSystem(node.id, true);
+});
 const context = canvas.getContext("2d");
 const groundContext = ground.getContext("2d");
 const radians = Math.PI / 180;
@@ -5140,6 +5653,7 @@ function draw() {
   view.systemMarkers.length = 0;
   view.cardBounds.length = 0;
   if (!map?.nodes.length || !mapScene()) {
+    offscreenSystem.hidden = true;
     cardLayer.replaceChildren();
     mapCards.clear();
     canvas.title = "";
@@ -5201,10 +5715,49 @@ function draw() {
   }
   context.restore();
   drawEdgeNotes(map.links);
+  drawOffscreenSystem();
   if (pilotHover?.intel) updateIntelPopup(pilotHover.id);
   else if (pilotHover?.kills) updateKillPopup(pilotHover.id);
   else if (pilotHover) updatePilotPopup(pilotHover.id, pilotHover.source);
   if (tooltipPoint && !pointer && tooltipGraph !== map) updateMapTooltip(tooltipPoint);
+}
+
+function drawOffscreenSystem() {
+  const node = selectedNode();
+  const projected = node && view.scene.points.get(node.id);
+  if (!projected || view.flight) {
+    offscreenSystem.hidden = true;
+    return;
+  }
+  const point = toScreen(projected);
+  const panel = $("inspector");
+  const covered = !panel.hidden && point.x >= panel.offsetLeft && point.y <= panel.offsetTop + panel.offsetHeight;
+  if (!covered && point.x >= 0 && point.x <= view.width && point.y >= 0 && point.y <= view.height) {
+    offscreenSystem.hidden = true;
+    return;
+  }
+  const label = offscreenSystem.lastElementChild;
+  if (label.textContent !== node.name) {
+    label.textContent = node.name;
+    offscreenSystem.title = t("Центрировать на карте") + " · " + node.name;
+    offscreenSystem.setAttribute("aria-label", offscreenSystem.title);
+  }
+  offscreenSystem.hidden = false;
+  const area = focusArea();
+  const bounds = { left: 8, right: area.width - 8, top: view.height - area.height + 8,
+    bottom: $("map-tools").offsetTop - 8 };
+  const handle = $("toggle-inspector");
+  const clear = box => !view.cardBounds.some(card => overlaps(box, card))
+    && !view.nodeLabels.some(label => overlaps(box, label))
+    && !view.edgeLabels.some(label => overlaps(box, label));
+  const place = () => edgeIndicator(point, bounds, offscreenSystem.offsetWidth, offscreenSystem.offsetHeight, clear);
+  let box = place();
+  if (panel.hidden && box.top < handle.offsetTop + handle.offsetHeight + 4 && box.right > handle.offsetLeft - 4) {
+    bounds.top = handle.offsetTop + handle.offsetHeight + 4;
+    box = place();
+  }
+  offscreenSystem.style.transform = "translate(" + box.left + "px," + box.top + "px)";
+  offscreenSystem.firstElementChild.style.transform = "rotate(" + box.angle + "rad)";
 }
 
 function drawEdge(link, active = false) {
@@ -5576,7 +6129,8 @@ function updateMapCard(card, node) {
   const killCount = times ? recentKillCount(times, Date.now()) : 0;
   const tag = systemLabel(node);
   const intel = state.kspace.get(node.id);
-  const inputs = [node, state.statics, systemWeather(node), online, killCount, canEditMap(), tag, intel, state.me.characters];
+  const rally = hasRally(node.id);
+  const inputs = [node, state.statics, systemWeather(node), online, killCount, canEditMap(), tag, intel, state.me.characters, rally];
   if (inputs.every((value, index) => value === card.inputs?.[index])) return;
   card.inputs = inputs;
   const effect = inputs[2];
@@ -5624,7 +6178,7 @@ function updateMapCard(card, node) {
     card.detail.append(card.comment);
   }
   if (node.pinned) card.detail.append(elem("i", "map-card-lock"));
-  if (node.rally) card.detail.append(elem("span", "map-card-rally", "RALLY"));
+  if (rally) card.detail.append(elem("span", "map-card-rally", "RALLY"));
   card.pilotBadge = null;
   if (online?.length) {
     const pilots = elem("span", "map-card-pilots");
@@ -6125,6 +6679,62 @@ function placeContextMenu(menu, x, y) {
   menu.style.top = Math.max(6, Math.min(y, window.innerHeight - menu.offsetHeight - 6)) + "px";
 }
 
+function resetDialogPosition(dialog) {
+  dialog.classList.remove("moved", "front");
+  dialog.style.left = dialog.style.top = "";
+}
+
+function raiseDialog(dialog) {
+  document.querySelector("dialog.front")?.classList.remove("front");
+  dialog.classList.add("front");
+}
+
+function showFloating(dialog) {
+  if (!dialog.open) dialog.show();
+  raiseDialog(dialog);
+}
+
+function keepDialogsInView() {
+  for (const dialog of document.querySelectorAll("dialog.moved[open]")) {
+    placeContextMenu(dialog, dialog.offsetLeft, dialog.offsetTop);
+  }
+}
+const dialogObserver = new ResizeObserver(keepDialogsInView);
+for (const dialog of [$("dialog"), rollingDialog]) {
+  dialogObserver.observe(dialog);
+  for (const type of ["pointerdown", "focusin"]) dialog.addEventListener(type, () => {
+    if (dialog.classList.contains("floating")) raiseDialog(dialog);
+  });
+}
+window.addEventListener("resize", keepDialogsInView);
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog:modal") ||
+      !$("context-menu").hidden || !linkSettings.hidden || document.querySelector(":popover-open")) return;
+  const dialog = document.querySelector("dialog.floating.front[open]") || document.querySelector("dialog.floating[open]");
+  if (dialog) {
+    event.preventDefault();
+    dialog.close();
+  }
+});
+
+function enablePanelDrag(panel, header, onMove) {
+  let drag;
+  header.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0 || event.target.closest("button")) return;
+    event.preventDefault();
+    const rect = panel.getBoundingClientRect();
+    drag = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top };
+    header.setPointerCapture(event.pointerId);
+  });
+  header.addEventListener("pointermove", event => {
+    if (drag?.id !== event.pointerId) return;
+    if (panel instanceof HTMLDialogElement) panel.classList.add("moved");
+    placeContextMenu(panel, event.clientX - drag.x, event.clientY - drag.y);
+    onMove?.();
+  });
+  header.addEventListener("lostpointercapture", () => { drag = null; });
+}
+
 function openLinkSettings(link, origin) {
   closeContextMenu();
   menuAnchor = origin?.anchor || canvas;
@@ -6139,20 +6749,9 @@ function openLinkSettings(link, origin) {
   const close = button("×", "icon-button", () => closeContextMenu(true));
   close.setAttribute("aria-label", t("Закрыть настройки связи"));
   header.append(elem("h2", "", systemName(link.a) + " ↔ " + systemName(link.b)), close);
-  let drag;
-  header.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || event.button !== 0 || close.contains(event.target)) return;
-    event.preventDefault();
-    const rect = linkSettings.getBoundingClientRect();
-    drag = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top };
-    header.setPointerCapture(event.pointerId);
-  });
-  header.addEventListener("pointermove", event => {
-    if (drag?.id !== event.pointerId) return;
-    placeContextMenu(linkSettings, event.clientX - drag.x, event.clientY - drag.y);
+  enablePanelDrag(linkSettings, header, () => {
     linkSettingsPosition = { x: linkSettings.offsetLeft, y: linkSettings.offsetTop };
   });
-  header.addEventListener("lostpointercapture", () => { drag = null; });
   linkSettings.replaceChildren(header);
   linkSettings.hidden = false;
   return linkSettings;
@@ -6258,10 +6857,7 @@ function openRouteWaypoints(cell, destination, event, route = null) {
   title.append(elem("strong", "", [...entrances, destination].map(s => s.name).join(" → ")));
   if (route?.warnings.blocked.size) title.append(elem("div", "form-error", t("Выбранный корабль не проходит")));
   menu.setAttribute("aria-label", t("Задать маршрут в EVE · ") + destination.name);
-  menu.replaceChildren(title, elem("hr", "context-divider"));
-  if (state.me.demo || !myCharacters().some(c => pilotStatus(c) === "online")) {
-    menu.append(elem("div", "context-title", state.me.demo ? t("В демо отправка отключена") : t("Нет персонажей в игре")));
-  } else menu.append(...waypointChoices(destination, entrances));
+  menu.replaceChildren(title, elem("hr", "context-divider"), ...waypointChoices(destination, entrances));
   menuAnchor = cell;
   menu.hidden = false;
   const rect = cell.getBoundingClientRect();
@@ -6297,6 +6893,9 @@ async function setDestination(node, pilots, entrances = null) {
 
 function waypointChoices(node, entrances = null) {
   const online = myCharacters().filter(c => pilotStatus(c) === "online");
+  if (state.me.demo || !online.length) {
+    return [elem("div", "context-title", state.me.demo ? t("В демо отправка отключена") : t("Нет персонажей в игре"))];
+  }
   const ready = online.filter(c => c.waypoint);
   const all = contextAction(t("Все"), () => setDestination(node, ready, entrances), "⚑", "var(--cyan)");
   all.disabled = !ready.length;
@@ -6330,14 +6929,17 @@ function buildSystemContextMenu(menu, node) {
   if (editable) {
     status = submenuItem(t("Статус"), "ϟ", () => statusChoices(node), statusColors[node.status]);
     menu.append(status,
-      contextAction(node.rally ? t("Снять пинг RALLY") : t("Пинг RALLY"), () => runAction(() => updateSystem(node, { rally: !node.rally })), "◎", "var(--cyan)"));
+      contextAction(hasRally(node.id) ? t("Снять пинг RALLY") : t("Пинг RALLY"),
+        () => runAction(() => toggleRally(node.id)), "◎", "var(--cyan)"));
   }
   if (canAdmin()) {
     menu.append(elem("hr", "context-divider"),
       contextAction(node.pinned ? t("Открепить") : t("Закрепить"), () => runAction(() => updateSystem(node, { pinned: !node.pinned }, true)), node.pinned ? "🔓︎" : "🔒︎"));
   }
-  if (!state.me.demo && myCharacters().some(c => pilotStatus(c) === "online")) {
-    menu.append(submenuItem(t("Задать назначение"), "⚑", () => waypointChoices(node), "var(--cyan)"));
+  const kspace = node.id >= 30000000 && node.id < 31000000;
+  if (kspace || (!state.me.demo && myCharacters().some(c => pilotStatus(c) === "online"))) {
+    const label = kspace ? t("Задать маршрут в EVE") : t("Задать назначение");
+    menu.append(submenuItem(label, "⚑", () => waypointChoices(node), "var(--cyan)"));
   }
   menu.append(contextAction(t("Центрировать на карте"), () => focusSystem(node.id), "⊙"));
   const p = state.layout.points.get(node.id);
@@ -6570,6 +7172,9 @@ for (const trigger of $("map-tools").querySelectorAll("[popovertarget]")) {
 }
 
 new ResizeObserver(resizeCanvas).observe(mapView);
+const overlayObserver = new ResizeObserver(queueDraw);
+overlayObserver.observe($("inspector"));
+overlayObserver.observe($("map-tools"));
 setPerspective(localStorage.getItem("holr.mapView") === "3d");
 for (const mode of ["2d", "3d"]) $("map-" + mode).addEventListener("click", () => {
   setPerspective(mode === "3d");
@@ -6639,7 +7244,8 @@ canvas.addEventListener("keydown", (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.defaultPrevented || pointer || $("dialog").open || !canEditMap()) return;
+  if (event.defaultPrevented || pointer || document.querySelector("dialog[open]") || !canEditMap() ||
+      !$("workspace").clientHeight) return;
   const target = event.target;
   if (!(target instanceof Element) || editingField(target)) return;
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
@@ -7002,12 +7608,18 @@ $("fit").addEventListener("click", fitView);
 
 async function start() {
   state.me = takeInitialSession() || (await api("/api/session")).body;
-  const auth = new URLSearchParams(location.search).get("auth");
+  const params = new URLSearchParams(location.search);
+  const auth = params.get("auth");
+  const fitReturn = ["fit", "fit_wrong", "fit_failed"].includes(auth);
+  const pending = takeFitRequest(fitReturn && params.get("request"));
   let roster, notice;
   if (auth) {
     history.replaceState(null, "", "/");
     if (auth === "linked") notice = t("Этот пилот уже привязан или сменил владельца.");
     if (auth === "failed") notice = t("Не удалось завершить авторизацию EVE.");
+    if (fitReturn && (!state.me.user || pending?.user !== state.me.user.id)) {
+      notice = t("Запрос фита истёк или открыт в другом сеансе. Начните заново.");
+    }
     if (auth === "reconnect_failed") notice = t("Не удалось обновить вход. Выберите того же персонажа в EVE.");
     if (auth === "tracking") notice = t("Авторизация завершена. Ждём данных ESI.");
     const saved = sessionStorage.getItem(rosterReturnKey);
@@ -7028,13 +7640,25 @@ async function start() {
     return;
   }
   $("workspace").hidden = false;
+  try {
+    for (const [key, until] of JSON.parse(sessionStorage.getItem(rallyStorage()) || "[]")) {
+      if (/^rally-\d+-\d+$/.test(key) && Number.isFinite(until) && until > Date.now()) activeRallies.set(key, until);
+    }
+  } catch { /* Ignore obsolete tab data. */ }
+  if (activeRallies.size) scheduleRallyExpiry();
   $("account-button").hidden = false;
   renderCharacters();
+  renderRolling();
   if (state.me.demo) {
     $("mode").textContent = t("Демо");
     $("mode").hidden = false;
   }
   await loadMapList(Number(localStorage.getItem("holr.map"))).catch(handleSyncError);
+  if (fitReturn && pending?.user === state.me.user.id) {
+    if (state.me.characters.some(c => c.id === pending.id && c.ship_item_id === pending.item && c.ship_type_id === pending.type)) {
+      showShip(pending.id, true, auth);
+    } else notify(t("Корабль чара изменился. Выберите его заново."));
+  }
   if (roster) accountDialog(roster, notice);
   if (!socket) connectLive();
   setInterval(refreshVisibleKills, 1200);
@@ -7057,6 +7681,7 @@ async function start() {
   window.addEventListener("online", connectLive);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
+      if (activeRallies.size) scheduleRallyExpiry();
       updateSignatureTimes();
       if (!socket) connectLive();
       loadKspace();

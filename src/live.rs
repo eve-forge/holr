@@ -14,24 +14,37 @@ use axum::{
 };
 use rusqlite::Connection;
 use serde::Deserialize;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::{Api, App, Error, auth, maps};
 
-// A single latest-value notification per room, even for slow clients.
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 enum Room {
     Map(i64),
     Account(i64),
 }
 
+#[derive(Clone)]
+struct Rally {
+    map: i64,
+    client: Option<u32>,
+    message: Message,
+}
+
+struct Channels {
+    // Snapshot invalidations coalesce, but distinct pings need separate delivery.
+    updates: watch::Sender<()>,
+    rallies: broadcast::Sender<Rally>,
+}
+
 #[derive(Clone, Default)]
-pub struct Hub(Arc<Mutex<HashMap<Room, watch::Sender<()>>>>);
+pub struct Hub(Arc<Mutex<HashMap<Room, Channels>>>);
 
 struct Subscription {
     hub: Hub,
     room: Room,
     updates: watch::Receiver<()>,
+    rallies: broadcast::Receiver<Rally>,
 }
 
 impl Drop for Subscription {
@@ -39,7 +52,7 @@ impl Drop for Subscription {
         let mut rooms = self.hub.0.lock().unwrap();
         if rooms
             .get(&self.room)
-            .is_some_and(|sender| sender.receiver_count() == 1)
+            .is_some_and(|channels| channels.updates.receiver_count() == 1)
         {
             rooms.remove(&self.room);
         }
@@ -56,17 +69,16 @@ impl Hub {
     }
 
     fn subscribe(&self, room: Room) -> Subscription {
-        let updates = self
-            .0
-            .lock()
-            .unwrap()
-            .entry(room)
-            .or_insert_with(|| watch::channel(()).0)
-            .subscribe();
+        let mut rooms = self.0.lock().unwrap();
+        let channels = rooms.entry(room).or_insert_with(|| Channels {
+            updates: watch::channel(()).0,
+            rallies: broadcast::channel(32).0,
+        });
         Subscription {
             hub: self.clone(),
             room,
-            updates,
+            updates: channels.updates.subscribe(),
+            rallies: channels.rallies.subscribe(),
         }
     }
 
@@ -82,12 +94,44 @@ impl Hub {
             } else {
                 Room::Map(id)
             };
-            if let Some(sender) = self.0.lock().unwrap().get(&room) {
-                sender.send_replace(());
+            if let Some(channels) = self.0.lock().unwrap().get(&room) {
+                channels.updates.send_replace(());
             }
         }
         if pending {
             db.execute("DELETE FROM live_dirty", [])?;
+        }
+        self.publish_rallies(db)
+    }
+
+    fn publish_rallies(&self, db: &Connection) -> rusqlite::Result<()> {
+        let mut events = db.prepare_cached(
+            "SELECT r.map_id,r.client,json_object('type','rally','map',r.map_id,'map_name',m.name,
+                    'system',r.system_id,'name',n.name,'actor',r.actor,'active',r.active)
+             FROM live_rallies r CROSS JOIN maps m CROSS JOIN nodes n
+             WHERE m.id=r.map_id AND n.map_id=r.map_id AND n.system_id=r.system_id
+             ORDER BY r.rowid",
+        )?;
+        let mut rows = events.query([])?;
+        let mut pending = false;
+        while let Some(row) = rows.next()? {
+            pending = true;
+            let rally = Rally {
+                map: row.get(0)?,
+                client: row.get(1)?,
+                message: Message::Text(row.get::<_, String>(2)?.into()),
+            };
+            // Account subscriptions follow pilots even while they view another map.
+            let mut members =
+                db.prepare_cached("SELECT user_id FROM visible_members WHERE map_id=?")?;
+            for user in members.query_map([rally.map], |r| r.get(0))? {
+                if let Some(channels) = self.0.lock().unwrap().get(&Room::Account(user?)) {
+                    let _ = channels.rallies.send(rally.clone());
+                }
+            }
+        }
+        if pending {
+            db.execute("DELETE FROM live_rallies", [])?;
         }
         Ok(())
     }
@@ -96,6 +140,7 @@ impl Hub {
 #[derive(Deserialize)]
 pub struct Topics {
     map: Option<i64>,
+    client: Option<u32>,
 }
 
 async fn allowed(app: &App, headers: &HeaderMap, map: Option<i64>) -> Api<i64> {
@@ -136,14 +181,14 @@ pub async fn connect(
     Ok(ws
         .max_message_size(1024)
         .max_frame_size(1024)
-        .on_upgrade(move |socket| stream(socket, app, headers, topics.map, account, map)))
+        .on_upgrade(move |socket| stream(socket, app, headers, topics, account, map)))
 }
 
 async fn stream(
     mut socket: WebSocket,
     app: App,
     headers: HeaderMap,
-    map_id: Option<i64>,
+    topics: Topics,
     mut account: Subscription,
     mut map: Option<Subscription>,
 ) {
@@ -154,13 +199,21 @@ async fn stream(
         return;
     }
     loop {
-        let event = tokio::select! {
-            _=account.updates.changed()=> "list",
-            _=async { if let Some(m)=&mut map { let _=m.updates.changed().await; } }, if map_id.is_some()=> "map",
+        let mut check_map = topics.map;
+        let message = tokio::select! {
+            _ = account.updates.changed() => Message::Text("list".into()),
+            _ = async { if let Some(m) = &mut map { let _ = m.updates.changed().await; } },
+                if topics.map.is_some() => Message::Text("map".into()),
+            event = account.rallies.recv() => {
+                let Ok(rally) = event else { continue };
+                if rally.client.is_some() && rally.client == topics.client { continue; }
+                check_map = Some(rally.map);
+                rally.message
+            }
             _=heartbeat.tick()=> {
                 if awaiting_pong {break;}
                 awaiting_pong=true;
-                "ping"
+                Message::Ping(Default::default())
             },
             frame=socket.recv()=> {
                 match frame {
@@ -171,14 +224,14 @@ async fn stream(
                 continue;
             }
         };
-        let message = match allowed(&app, &headers, map_id).await {
-            Err(_) => {
-                let _ = socket.send(Message::Text("reset".into())).await;
-                break;
+        if allowed(&app, &headers, check_map).await.is_err() {
+            // Losing access to another map does not invalidate this subscription.
+            if check_map != topics.map {
+                continue;
             }
-            Ok(_) if event == "ping" => Message::Ping(Default::default()),
-            Ok(_) => Message::Text(event.into()),
-        };
+            let _ = socket.send(Message::Text("reset".into())).await;
+            break;
+        }
         if !matches!(
             tokio::time::timeout(Duration::from_secs(5), socket.send(message)).await,
             Ok(Ok(()))
@@ -301,7 +354,7 @@ mod tests {
                 .header(header::COOKIE, &cookies[user - 1])
         };
         let ws_map = |user: usize, origin: &str, map: i64| {
-            let mut r = format!("ws://{addr}/api/live?map={map}")
+            let mut r = format!("ws://{addr}/api/live?map={map}&client={user}")
                 .into_client_request()
                 .unwrap();
             r.headers_mut()
@@ -443,6 +496,7 @@ mod tests {
         for (path, body) in [
             ("chain-order", json!({"previous":[],"systems":[31001183]})),
             ("visibility", json!({"require_tracking":false})),
+            ("visibility", json!({"auto_archive_on_collapse":true})),
             ("members", json!({"user":3,"role":"admin"})),
         ] {
             let update = request(2, "PUT", &format!("maps/1/{path}")).json(&body);
@@ -451,6 +505,12 @@ mod tests {
         assert_eq!(route(3, 31000005, true).await.unwrap().status(), 404);
         assert_eq!(route(1, 999, true).await.unwrap().status(), 404);
         for enabled in [true, false] {
+            let policy_update = request(1, "PUT", "maps/1/visibility")
+                .json(&json!({"auto_archive_on_collapse":enabled}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(policy_update.status(), 204);
             let (add, remove) = if enabled {
                 (31000005, 30000142)
             } else {
@@ -469,6 +529,8 @@ mod tests {
                     .await
                     .unwrap();
                 let targets = snapshot["common_routes"].as_array().unwrap();
+                assert_eq!(snapshot["auto_archive_on_collapse"], changed);
+                assert_eq!(snapshot["require_tracking"], map == 1);
                 assert_eq!(targets.contains(&json!(31000005)), changed);
                 assert_eq!(targets.contains(&json!(30000142)), !changed);
                 assert_eq!(targets.contains(&json!(31001183)), map == 1);
@@ -1067,12 +1129,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(maps[0]["revision"], revision.unwrap());
+        // Both pilots have a tab on a different map. Only the initiating
+        // client is excluded, and the outsider must not see either transition.
+        service
+            .db(|db| {
+                db.execute_batch(
+                    "INSERT INTO maps(id,name,owner_id) VALUES(3,'Other',1);
+                INSERT INTO members VALUES(3,1,'admin'),(3,2,'viewer');",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut sender = ws_map(1, &origin, 3).await.unwrap().0;
+        let mut other = ws_map(2, &origin, 3).await.unwrap().0;
+        for socket in [&mut sender, &mut other] {
+            assert_eq!(
+                socket.next().await.unwrap().unwrap().to_text().unwrap(),
+                "ready"
+            );
+        }
+        for active in [true, true, false] {
+            let response = patch(json!({"rally":active, "rally_client":1}))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 204);
+        }
+        for active in [1, 1, 0] {
+            let frame = tokio::time::timeout(Duration::from_secs(2), other.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let event: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(
+                event,
+                json!({"type":"rally","map":1,"map_name":"Hidden",
+                "system":31001181,"name":"J164501","actor":"Creator","active":active})
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), sender.next())
+                .await
+                .is_err()
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), separate.next())
                 .await
                 .is_err()
         );
         assert_eq!(member("admin").await.unwrap().status(), 204);
+        assert_eq!(
+            request(2, "DELETE", "maps/1")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
         assert!(edit(2).await.unwrap().status().is_success());
         assert_eq!(
             request(2, "DELETE", "maps/1/members/1")
@@ -1225,6 +1339,36 @@ mod tests {
             404
         );
         assert_eq!(edit(2).await.unwrap().status(), 404);
+        assert_eq!(
+            request(1, "DELETE", "maps/1")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        assert_eq!(
+            request(1, "GET", "maps/1").send().await.unwrap().status(),
+            404
+        );
+        assert_eq!(
+            request(1, "GET", "maps/3").send().await.unwrap().status(),
+            200
+        );
+        service
+            .db(|db| {
+                for table in ["nodes", "members", "map_events", "tracked"] {
+                    let count: i64 = db.query_row(
+                        &format!("SELECT count(*) FROM {table} WHERE map_id=1"),
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(count, 0, "{table}");
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
         server.abort();
     }
 }

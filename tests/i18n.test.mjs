@@ -4,6 +4,13 @@ import { locale, setLocale, t, pluralIndex, inputNumber, massNumberText } from "
 import { routeDuration, shipValues } from "../web/travel.js";
 import { readFileSync } from "node:fs";
 
+test("English is the default when no supported language is saved", () => {
+  for (const language of [null, undefined, "", "invalid"]) {
+    setLocale(language);
+    assert.equal(locale(), "en");
+  }
+});
+
 test("English translates UI and errors, not names or unknown user data", () => {
   setLocale("en");
   assert.equal(locale(), "en");
@@ -19,7 +26,6 @@ test("English translates UI and errors, not names or unknown user data", () => {
   assert.equal(routeDuration(62), "1\u202fмин");
   assert.equal(pluralIndex(21), 0);
   assert.equal(pluralIndex(12), 2);
-  setLocale("invalid");
   assert.equal(locale(), "ru");
 });
 

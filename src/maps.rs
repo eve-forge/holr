@@ -356,8 +356,10 @@ pub struct CreateMap {
 }
 
 #[derive(Deserialize)]
-pub struct Visibility {
-    require_tracking: bool,
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    RequireTracking(bool),
+    AutoArchiveOnCollapse(bool),
 }
 
 fn set_visibility(db: &Connection, map: i64, actor: i64, required: bool) -> Api<()> {
@@ -392,7 +394,19 @@ pub async fn visibility(
     Json(input): Json<Visibility>,
 ) -> Api<StatusCode> {
     edit(app, headers, map, Role::Admin, move |tx, actor| {
-        set_visibility(tx, map, actor, input.require_tracking)?;
+        match input {
+            Visibility::RequireTracking(required) => set_visibility(tx, map, actor, required)?,
+            Visibility::AutoArchiveOnCollapse(enabled) => {
+                tx.execute(
+                    if enabled {
+                        "INSERT OR IGNORE INTO auto_archive_on_collapse VALUES(?)"
+                    } else {
+                        "DELETE FROM auto_archive_on_collapse WHERE map_id=?"
+                    },
+                    [map],
+                )?;
+            }
+        }
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -412,6 +426,22 @@ pub async fn invitations(State(app): State<App>, headers: HeaderMap) -> Api<Json
          WHERE a.user_id=? AND NOT EXISTS(SELECT 1 FROM visible_members v WHERE v.map_id=a.map_id AND v.user_id=a.user_id)
          ORDER BY a.map_id",user, |r| Ok(Invitation{id:r.get(0)?,from:r.get(1)?})
     )).await.map(Json)
+}
+
+pub async fn delete_map(
+    State(app): State<App>,
+    Path(map): Path<i64>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    let user = auth::user(&app, &headers).await?;
+    // Deleting the parent cascades to map data and publishes membership changes.
+    let status = app
+        .db(move |db| {
+            changed(db.execute("DELETE FROM maps WHERE id=? AND owner_id=?", (map, user))?)
+        })
+        .await?;
+    app.snapshots.invalidate(&map);
+    Ok(status)
 }
 
 pub async fn create(
@@ -532,6 +562,7 @@ struct Link {
     observed_at: i64,
     passed_t: i64,
     manual_count: i64,
+    has_estimate: bool,
     count: i64,
 }
 
@@ -658,6 +689,7 @@ struct Pilot {
 struct Snapshot {
     tranquility_started_at: Option<i64>,
     require_tracking: bool,
+    auto_archive_on_collapse: bool,
     creator: i64,
     id: i64,
     name: String,
@@ -777,7 +809,8 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
          CASE WHEN l.kind<>'gate' AND l.direction IN ('outbound','inbound') THEN l.direction ELSE 'unknown' END,l.observed_at,
          COALESCE(SUM(p.mass_t),0),COUNT(p.id),l.save_mass,COUNT(p.id) FILTER(WHERE p.source='manual'),
          coalesce(l.first_seen_at,l.observed_at),l.lifetime_until,
-         l.kind='unknown' AND l.code IN ('','K162','?') AND l.max_jump_t IS NULL AND NOT l.size_cleared,l.earliest_end_at
+         l.kind='unknown' AND l.code IN ('','K162','?') AND l.max_jump_t IS NULL AND NOT l.size_cleared,l.earliest_end_at,
+         COUNT(p.id) FILTER(WHERE p.source='esi' AND NOT p.configured_mass)>0
          FROM visible_links l LEFT JOIN passages p ON p.link_id=l.id
          WHERE l.map_id=? AND l.lifetime<>'closed' GROUP BY l.id ORDER BY l.id",
         map, |r| {
@@ -796,7 +829,7 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
             let lifetime_window = end.map(|end| [early.unwrap_or(end).min(end), end]);
             Ok(Link { id:r.get(0)?, a:r.get(1)?, b:r.get(2)?, signature:r.get(3)?, code, kind, inferred_code:None, inferred_total_mass_t:None,
                 lifetime:lifetime.into(), auto_lifetime, first_seen_at:r.get(16)?, lifetime_window, expires_at, mass_state:r.get(7)?, mass_floor:None, total_mass_t:r.get(8)?, mass_range_t:None, auto_size:r.get(18)?, max_jump_t, direction:r.get(10)?,
-                observed_at:r.get(11)?, passed_t:r.get(12)?, count:r.get(13)?, save_mass:r.get(14)?, manual_count:r.get(15)? })
+                observed_at:r.get(11)?, passed_t:r.get(12)?, count:r.get(13)?, save_mass:r.get(14)?, manual_count:r.get(15)?, has_estimate:r.get(20)? })
         })?;
     let endpoints: HashMap<_, _> = nodes
         .iter()
@@ -837,16 +870,18 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
         map, |r| Ok(Pilot { id:r.get(0)?, name:r.get(1)?, user_id:r.get(2)?, system_id:r.get(3)?,
             ship:r.get(4)?, ship_mass_t:r.get(5)?, online:r.get(6)?, seen_at:r.get(7)?, status:r.get(8)?,
             automatic:r.get(9)?, ship_type_id:r.get(10)? }))?;
-    let (creator, require_tracking) = db.query_row(
-        "SELECT owner_id, EXISTS(SELECT 1 FROM tracking_required WHERE map_id=maps.id)
+    let (creator, require_tracking, auto_archive_on_collapse) = db.query_row(
+        "SELECT owner_id, EXISTS(SELECT 1 FROM tracking_required WHERE map_id=maps.id),
+            EXISTS(SELECT 1 FROM auto_archive_on_collapse WHERE map_id=maps.id)
          FROM maps WHERE id=?",
         [map],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     Ok(Snapshot {
         tranquility_started_at: clock.started_at,
         creator,
         require_tracking,
+        auto_archive_on_collapse,
         id: map,
         name,
         revision,
@@ -1099,6 +1134,7 @@ pub struct NodeEdit {
     // Older clients can still update the same setting through this field.
     locked: Option<bool>,
     rally: Option<bool>,
+    rally_client: Option<u32>,
 }
 
 impl NodeEdit {
@@ -1158,13 +1194,22 @@ impl NodeEdit {
             }
             store_chain_order(db, map, &order)?;
         }
-        if pinned.is_some() || self.status.is_some() || self.rally.is_some() {
+        // Live pings are transient. Only legacy clients store a rally preference.
+        if let (Some(active), Some(client)) = (self.rally, self.rally_client) {
+            db.execute(
+                "INSERT INTO live_rallies(map_id,system_id,active,actor,client)
+                 SELECT ?,?,?,name,? FROM event_actor",
+                (map, system, active, client),
+            )?;
+        }
+        let rally = self.rally.filter(|_| self.rally_client.is_none());
+        if pinned.is_some() || self.status.is_some() || rally.is_some() {
             db.execute("INSERT INTO node_preferences(map_id,system_id,pinned,status,rally)
                 VALUES(?1,?2,COALESCE(?3,0),COALESCE(?4,'none'),COALESCE(?5,0))
                 ON CONFLICT(map_id,system_id) DO UPDATE SET
                    pinned=COALESCE(?3,node_preferences.pinned), status=COALESCE(?4,node_preferences.status),
                    rally=COALESCE(?5,node_preferences.rally)",
-                (map,system,pinned,&self.status,self.rally))?;
+                (map,system,pinned,&self.status,rally))?;
         }
         Ok(())
     }
@@ -1561,13 +1606,18 @@ pub struct DeleteResult {
     locked: usize,
 }
 
-fn archive_nodes(db: &Transaction<'_>, map: i64, user: i64, systems: &[i64]) -> Api<DeleteResult> {
+fn archive_nodes(
+    db: &Connection,
+    map: i64,
+    user: impl Into<Option<i64>>,
+    systems: &[i64],
+) -> Api<DeleteResult> {
     if systems.is_empty() {
         return Err(Error::BAD);
     }
     db.execute(
         "INSERT INTO map_node_deletions(map_id,deleted_by,deleted_at) VALUES(?,?,?)",
-        (map, user, now()),
+        (map, user.into(), now()),
     )?;
     let id = db.last_insert_rowid();
     let selected = serde_json::to_string(systems).map_err(|_| Error::INTERNAL)?;
@@ -1620,6 +1670,7 @@ pub struct DeletionPage {
 #[derive(Serialize)]
 pub struct NodeDeletion {
     id: i64,
+    collapsed: bool,
     deleted_by: Option<String>,
     deleted_at: i64,
     systems: Vec<DeletedSystem>,
@@ -1642,7 +1693,8 @@ pub async fn node_deletions(
     app.db(move |db| {
         access(db, map, user, Role::Member)?;
         let mut query = db.prepare_cached(
-            "SELECT d.id,u.name,d.deleted_at,n.name,i.ordinal,i.restored_at IS NOT NULL
+            "SELECT d.id,u.name,d.deleted_at,n.name,i.ordinal,i.restored_at IS NOT NULL,
+                EXISTS(SELECT 1 FROM mass_deletions md WHERE md.deletion_id=d.id)
              FROM (SELECT * FROM map_node_deletions WHERE map_id=?1 AND id<?2 ORDER BY id DESC LIMIT 30) d
              JOIN map_node_deletion_items i ON i.deletion_id=d.id
              JOIN nodes n ON n.map_id=i.map_id AND n.system_id=i.system_id
@@ -1654,7 +1706,7 @@ pub async fn node_deletions(
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
             if history.last().is_none_or(|entry| entry.id != id) {
-                history.push(NodeDeletion { id, deleted_by: row.get(1)?, deleted_at: row.get(2)?, systems: Vec::new() });
+                history.push(NodeDeletion { id, deleted_by: row.get(1)?, deleted_at: row.get(2)?, collapsed: row.get(6)?, systems: Vec::new() });
             }
             history.last_mut().unwrap().systems.push(DeletedSystem {
                 name: row.get(3)?, ordinal: row.get(4)?, restored: row.get(5)?,
@@ -1705,7 +1757,7 @@ pub async fn undo_deletion(
     .await
 }
 
-fn restore_batch(db: &Transaction<'_>, map: i64, deletion: i64) -> Api<Json<usize>> {
+fn restore_batch(db: &Connection, map: i64, deletion: i64) -> Api<Json<usize>> {
     let count = db.execute(
         "UPDATE map_node_deletion_items SET restored_at=? WHERE deletion_id=? AND map_id=? AND restored_at IS NULL",
         (now(), deletion, map),
@@ -2424,7 +2476,9 @@ fn check_link(db: &Connection, map: i64, link: i64, archived: bool) -> Api<()> {
             "SELECT kind FROM visible_links WHERE map_id=?1 AND id=?2
              UNION ALL SELECT kind FROM links l WHERE ?3 AND map_id=?1 AND id=?2 AND close_reason='mass'
              AND NOT EXISTS (SELECT 1 FROM map_node_deletion_items d WHERE d.map_id=l.map_id
-                 AND d.system_id IN (l.a,l.b) AND d.restored_at IS NULL)",
+                 AND d.system_id IN (l.a,l.b) AND d.restored_at IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM mass_deletions md
+                     WHERE md.deletion_id=d.deletion_id AND md.link_id=l.id))",
             (map, link, archived),
             |r| r.get(0),
         )
@@ -2508,6 +2562,7 @@ pub struct Passage {
     input: PassageInput,
     observed_at: i64,
     source: String,
+    estimated: bool,
 }
 
 pub async fn passages(
@@ -2519,9 +2574,10 @@ pub async fn passages(
     app.db(move |db| {
         access(db,map,user,Role::Member)?;
         check_link(db,map,link,true)?;
-        rows(db,"SELECT id,character_name,ship,mass_t,outbound,observed_at,source FROM passages WHERE link_id=? ORDER BY id DESC LIMIT 100",
+        rows(db,"SELECT id,character_name,ship,mass_t,outbound,observed_at,source,source='esi' AND NOT configured_mass
+            FROM passages WHERE link_id=? ORDER BY id DESC LIMIT 100",
             link, |r| Ok(Passage { id:r.get(0)?, input:PassageInput {character_name:r.get(1)?, ship:r.get(2)?,
-                mass_t:r.get(3)?, outbound:r.get(4)?}, observed_at:r.get(5)?, source:r.get(6)? }))
+                mass_t:r.get(3)?, outbound:r.get(4)?}, observed_at:r.get(5)?, source:r.get(6)?, estimated:r.get(7)? }))
     }).await.map(Json)
 }
 
@@ -3446,19 +3502,31 @@ mod tests {
                 .into_iter()
                 .find(|l| l.id == link)
                 .unwrap();
-            Ok((item.count, item.passed_t, item.manual_count))
+            Ok((
+                item.count,
+                item.passed_t,
+                item.manual_count,
+                item.has_estimate,
+            ))
         };
+        db.execute(
+            "INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at,source,configured_mass)
+            VALUES(?,'Test','Typhoon',350200,1,unixepoch(),'esi',1)",
+            [link],
+        )?;
+        assert!(!totals()?.3);
         db.execute(
             "INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at,source)
             VALUES(?,'Test','Buzzard',1270,1,unixepoch(),'esi')",
             [link],
         )?;
-        let (count, mass, manual) = totals()?;
+        let (count, mass, manual, estimate) = totals()?;
+        assert!(estimate);
         db.execute(
             "UPDATE passages SET source='manual' WHERE id=?",
             [db.last_insert_rowid()],
         )?;
-        assert_eq!(totals()?, (count, mass, manual + 1));
+        assert_eq!(totals()?, (count, mass, manual + 1, false));
         Ok(())
     }
 

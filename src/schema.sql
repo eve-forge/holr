@@ -133,7 +133,8 @@ CREATE TABLE IF NOT EXISTS passages (
     mass_t INTEGER NOT NULL CHECK (mass_t > 0),
     outbound INTEGER NOT NULL,
     observed_at INTEGER NOT NULL,
-    source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','esi'))
+    source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','esi')),
+    configured_mass INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS link_passages ON passages(link_id, id);
 CREATE TABLE IF NOT EXISTS map_node_deletions (
@@ -144,6 +145,15 @@ CREATE TABLE IF NOT EXISTS map_node_deletions (
     UNIQUE (id, map_id)
 );
 CREATE INDEX IF NOT EXISTS map_node_deletion_history ON map_node_deletions(map_id, id DESC);
+CREATE TABLE IF NOT EXISTS auto_archive_on_collapse (
+    map_id INTEGER PRIMARY KEY REFERENCES maps(id) ON DELETE CASCADE
+);
+-- Keep the exact deletion batch so a mass correction never undoes a later manual deletion.
+CREATE TABLE IF NOT EXISTS mass_deletions (
+    deletion_id INTEGER PRIMARY KEY REFERENCES map_node_deletions(id) ON DELETE CASCADE,
+    link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS mass_deletions_by_link ON mass_deletions(link_id, deletion_id);
 CREATE TABLE IF NOT EXISTS map_node_deletion_items (
     deletion_id INTEGER NOT NULL,
     map_id INTEGER NOT NULL,
@@ -185,12 +195,44 @@ CREATE TABLE IF NOT EXISTS characters (
     system_id INTEGER,
     ship TEXT,
     ship_type_id INTEGER,
+    ship_item_id INTEGER,
+    ship_name TEXT,
     ship_mass_t INTEGER,
     online INTEGER,
     seen_at INTEGER,
     status TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE INDEX IF NOT EXISTS owned_characters ON characters(user_id, id);
+CREATE TABLE IF NOT EXISTS character_ships (
+    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    ship_item_id INTEGER NOT NULL,
+    ship_type_id INTEGER NOT NULL,
+    mass_t INTEGER NOT NULL CHECK(mass_t>0),
+    align REAL NOT NULL,
+    speed REAL NOT NULL,
+    velocity REAL NOT NULL,
+    hot_mass_t INTEGER CHECK(hot_mass_t>=mass_t),
+    roller_mode TEXT NOT NULL CHECK(roller_mode IN ('off','ask','hot','cold')),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(character_id,ship_item_id)
+);
+CREATE TABLE IF NOT EXISTS fit_grants (
+    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    secret BLOB NOT NULL,
+    PRIMARY KEY(character_id,user_id)
+);
+-- One physical jump may have a passage on several maps. Keep the two
+-- original choices even if the pilot changes ships or edits the settings.
+CREATE TABLE IF NOT EXISTS roller_pending (
+    passage_id INTEGER PRIMARY KEY REFERENCES passages(id) ON DELETE CASCADE,
+    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    jump_id INTEGER NOT NULL,
+    hot_mass_t INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS roller_by_pilot ON roller_pending(character_id,jump_id);
+CREATE TRIGGER IF NOT EXISTS roller_corrected AFTER UPDATE OF mass_t,source ON passages
+BEGIN DELETE FROM roller_pending WHERE passage_id=NEW.id; END;
 -- An alt can also sign in to its own profile. Keep one ESI tracker per pilot.
 CREATE TABLE IF NOT EXISTS login_characters (
     character_id INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE

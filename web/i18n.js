@@ -1,4 +1,4 @@
-// English catalog. Russian source strings are the default and stable message IDs.
+// English catalog. Russian source strings are stable message IDs.
 const english = Object.freeze({
   "Администратор": "Administrator",
   "Участник": "Member",
@@ -107,6 +107,43 @@ const english = Object.freeze({
   " с до варпа": " s to align",
   "Выбрать корабль": "Select ship",
   "Корабль для маршрута": "Route ship",
+  "Текущий корабль": "Current ship",
+  "Наведите на свой портрет, чтобы настроить корабль для маршрутов и учёта массы проходов.": "Hover over your portrait to set ship parameters for routes and wormhole jumps.",
+  "Проходы роллеров": "Roller jumps",
+  "Следовать за сменой корабля": "Follow ship changes",
+  "Настроенные корабли": "Saved ships",
+  "Выход в варп, с": "Align time, s",
+  "Скорость, м/с": "Max velocity, m/s",
+  "Проверьте параметры корабля.": "Check the ship parameters.",
+  "Нет актуальных данных о корабле": "Current ship data unavailable",
+  "Hot, т": "Hot mass, t",
+  "При проходе": "On jump",
+  "Спрашивать": "Ask",
+  "Всегда Hot": "Always Hot",
+  "Всегда Cold": "Always Cold",
+  "Прочитать фит": "Read fit",
+  "Повторить вход": "Retry sign-in",
+  "Выбран другой персонаж. Войдите в EVE за": "Wrong character. Sign in to EVE as",
+  "Не удалось разрешить чтение фита. Повторите вход в EVE.": "Fit access was not granted. Sign in to EVE again.",
+  "Запрос фита истёк или открыт в другом сеансе. Начните заново.": "The fit request expired or belongs to a different session. Start again.",
+  "В демо нет входа через EVE. Для чтения фита запустите HOLR с EVE SSO.": "Demo pilots cannot sign in to EVE. Run HOLR with EVE SSO to read a fit.",
+  "Доступ к имуществу, навыкам и имплантам запрашивается отдельно. Кеш ESI до 1 часа.": "Assets, skills and implants require separate consent. ESI caches assets for up to an hour.",
+  "Для маршрутов": "Use for routes",
+  "Сохранено": "Saved",
+  "Сохранение…": "Saving…",
+  "Введите массу в целых тоннах, kt или Mt.": "Enter a whole number of tonnes, or use kt or Mt.",
+  "Укажите Hot не меньше обычной массы.": "Hot mass must be at least the cold mass.",
+  "Укажите массу Hot": "Enter hot mass",
+  "Загрузка фита…": "Reading fit…",
+  "Оценка по фиту · кеш ESI до 1 часа": "Fit estimate · ESI cache up to 1 hour",
+  "ESI не нашла модули. Проверьте фит или введите параметры вручную.": "ESI returned no modules. Check the fit or enter values manually.",
+  "Не удалось определить Hot. Укажите массу вручную.": "Could not determine hot mass. Enter it manually.",
+  "Параметры корпуса": "Base hull values",
+  "Все Cold": "All Cold",
+  "До подтверждения учитывается Cold": "Cold mass counts until confirmed",
+  "Все Hot": "All Hot",
+  "Разрешите чтение фита в EVE": "Authorize fit import in EVE",
+  "Фит уже загружается": "Fit import already in progress",
   "По корпусу": "Reset to hull",
   "Применить": "Apply",
   "Выберите корабль из списка.": "Select a ship from the list.",
@@ -390,6 +427,19 @@ const english = Object.freeze({
   "Направление": "Direction",
   "Для отслеживаемых кораблей подставляется базовая масса корпуса. Уточните оценку с учётом фита и активных модулей.": "Tracked ships use base hull mass. Adjust the estimate for fitting and active modules.",
   "Настройки карты · ": "Map settings · ",
+  "Удалить карту": "Delete map",
+  "Удалить карту «": "Delete map “",
+  "»?": "”?",
+  "Все участники потеряют доступ. Системы, связи и история карты будут удалены без возможности восстановления.": "Everyone will lose access. All systems, connections and map history will be permanently deleted.",
+  "Карта удалена.": "Map deleted.",
+  "Язык": "Language",
+  "Что нового": "Release notes",
+  "Нажмите на стрелку с названием системы у края карты, чтобы вернуть выбранную систему в центр.": "Click the arrow with the system name at the edge of the map to center the selected system.",
+  "Повторное добавление системы переносит камеру к её карточке.": "Adding a system already on the map centers the camera on its card.",
+  "Полоса прокрутки больше не меняет ширину строк в левой панели.": "Rows in the sidebar keep their width when the scrollbar appears.",
+  "Пинг RALLY виден две минуты. Из уведомления можно перейти к системе даже на другой карте.": "RALLY pings last two minutes. Open the system from the alert, even on a different map.",
+  "Создатель карты может удалить её в настройках.": "Map creators can delete their maps in map settings.",
+  "По умолчанию выбран английский язык. Сменить язык можно в верхнем меню.": "English is the default. Choose your language in the top bar.",
   "Доступ к карте · ": "Map access · ",
   "Полное имя персонажа, корпорации или ID": "Full character or corporation name, or ID",
   "Найти персонажа или корпорацию EVE": "Find EVE character or corporation",
@@ -496,9 +546,12 @@ const english = Object.freeze({
   "Действия на карте": "Map actions",
   "Снять пинг RALLY": "Clear RALLY ping",
   "Пинг RALLY": "RALLY ping",
+  "Показать на карте": "Show on map",
+  "Пинг RALLY больше недоступен.": "This RALLY ping is no longer available.",
   "Открепить": "Unpin",
   "Закрепить": "Pin",
   "Задать назначение": "Set destination",
+  "Задать маршрут в EVE": "Set route in EVE",
   "Центрировать на карте": "Center on map",
   "Сбросить направление ветви": "Reset branch direction",
   "Удалить систему": "Delete system",
@@ -523,6 +576,8 @@ const english = Object.freeze({
   "Авторизация завершена. Ждём данных ESI.": "Authorization complete. Waiting for ESI data.",
   "Демо": "Demo",
   "HOLR · Карты EVE Online": "HOLR · EVE Online Maps",
+  "Увеличьте размер окна": "Enlarge your window",
+  "Для работы с HOLR нужно окно не меньше 960 × 640 пикселей.": "HOLR requires a window of at least 960 × 640 pixels.",
   "Активность": "Activity",
   "Удалённые": "Deleted",
   "Журнал удалённых систем": "Deleted system log",
@@ -595,6 +650,12 @@ const english = Object.freeze({
   "Детали выбранного объекта": "Selected object details",
   "Пилоты в системе": "Pilots in system",
   "Обязательное отслеживание всех персонажей на карте": "Require tracking of all characters on the map",
+  "Удалять пустые ветки при схлопывании по массе": "Remove empty branches on mass collapse",
+  "Сохраняются ветки с закреплёнными системами или отслеживаемыми пилотами, включая офлайн. Восстановить ветку можно в «Удалённых системах».": "Branches with pinned systems or tracked pilots stay on the map, even if the pilots are offline. Restore a branch from Deleted systems.",
+  "В настройках карты можно включить удаление пустых веток при схлопывании по массе.": "Map admins can now remove empty branches automatically when a wormhole collapses from mass.",
+  "Схлопывание по массе": "Mass collapse",
+  "Включено автоудаление пустых веток": "Automatic removal of empty branches enabled",
+  "Выключено автоудаление пустых веток": "Automatic removal of empty branches disabled",
   "Статус системы": "System status",
   "Доступна новая версия HOLR": "A new HOLR version is available",
   "Обновить": "Update",
@@ -643,11 +704,12 @@ const english = Object.freeze({
   "Не удалось сохранить язык": "Could not save language"
 });
 
-let language = "ru";
+const languages = { en: "English", ru: "Русский" };
+let language = "en";
 let initialSession = null;
 export const locale = () => language;
 export function setLocale(value) {
-  language = value === "en" ? "en" : "ru";
+  language = Object.hasOwn(languages, value) ? value : "en";
 }
 export function t(source) {
   return language === "en" && Object.hasOwn(english, source) ? english[source] : source;
@@ -707,12 +769,16 @@ export async function initializeLanguage() {
   translateDocument(document);
 
   const control = document.getElementById("language-switch");
-  control.textContent = language.toUpperCase();
-  control.title = language === "en" ? "Switch to Russian (RU)" : "Переключить на английский (EN)";
-  control.setAttribute("aria-label", control.title);
-  control.hidden = false;
-  control.addEventListener("click", async () => {
-    const next = language === "ru" ? "en" : "ru";
+  for (const [code, name] of Object.entries(languages)) {
+    const option = new Option(name, code);
+    option.lang = code;
+    control.add(option);
+  }
+  control.value = language;
+  document.getElementById("language-menu").hidden = false;
+  control.addEventListener("change", async () => {
+    const next = control.value;
+    if (next === language) return;
     control.disabled = true;
     try {
       if (session?.user && !session.demo) {
@@ -726,6 +792,7 @@ export async function initializeLanguage() {
       }
       location.reload();
     } catch {
+      control.value = language;
       const toast = document.getElementById("toast");
       toast.textContent = t("Не удалось сохранить язык");
       toast.hidden = false;
