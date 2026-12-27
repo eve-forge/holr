@@ -133,3 +133,26 @@ jobs:
           for digest in "${RUNNER_TEMP}"/digests/*; do args+=("${IMAGE}@sha256:${digest##*/}"); done
           docker buildx imagetools create "${args[@]}"
           docker buildx imagetools inspect "$(head -n 1 <<< "${TAGS}")"
+  release:
+    name: Create the GitHub release
+    if: github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # the release
+    steps:
+      - name: Create the release with notes from merged pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} already exists"
+            exit 0
+          fi
+          args=()
+          case "${GITHUB_REF_NAME}" in *-*) args+=(--prerelease) ;; esac
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "${GITHUB_REF_NAME}" \
+            --notes "Docker image for amd64 and arm64: \`${IMAGE}:${GITHUB_REF_NAME#v}\`" \
+            --generate-notes "${args[@]}"

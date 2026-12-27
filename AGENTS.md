@@ -56,6 +56,7 @@ Release only when a maintainer directly asks for it. A release includes everythi
    git push origin vX.Y.Z
    ```
 6. Wait for the `Image` workflow to finish for the tag. Check that `ghcr.io/eve-forge/holr:X.Y.Z` and `latest` contain `linux/amd64` and `linux/arm64`.
+7. The workflow creates the GitHub release and lists the merged PRs, so give PRs clear titles. Add breaking changes, database migrations and new environment variables to the top of the release notes by hand.
 
 The tag must match the version in `Cargo.toml`, otherwise the build stops. A merge into `main` publishes only `edge` and `sha-<commit>`. Deploying to a server is not part of a release.
 
