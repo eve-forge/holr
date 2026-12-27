@@ -232,15 +232,12 @@ fn estimate(hull: i64, modules: &[i64], implants: &[i64], skills: &HashMap<i64, 
             items.push((skill, level as f64));
         }
     }
-    let mut prop = 0f64;
-    let mut drives = 0;
+    // Hot assumes a single active drive with the largest mass addition.
+    let mut max_prop = 0f64;
     for id in modules.iter().chain(implants) {
         if let Some(item) = DATA.get(id) {
             items.push((item, 1.));
-            if item.prop > 0. {
-                prop = prop.max(item.prop);
-                drives += 1;
-            }
+            max_prop = max_prop.max(item.prop);
         }
     }
     let mut bonus = HashMap::<i64, Stat>::new();
@@ -273,7 +270,7 @@ fn estimate(hull: i64, modules: &[i64], implants: &[i64], skills: &HashMap<i64, 
     }
     let mass = stats.entry(4).or_default();
     let cold = mass.value(base);
-    let hot = (drives == 1).then(|| (mass.value(base + prop) / 1000.).round() as i64);
+    let hot = (max_prop > 0.).then(|| (mass.value(base + max_prop) / 1000.).round() as i64);
     let round = |x: f64| (x * 1000.).round() / 1000.;
     Ok(json!({
         "mass_t": (cold / 1000.).round().max(1.) as i64,
@@ -302,7 +299,23 @@ mod tests {
         )?;
         assert_eq!(praxis["mass_t"], 180000);
         assert_eq!(praxis["hot_mass_t"], 280000);
-        assert!(estimate(47466, &[12084, 12084], &[], &empty)?["hot_mass_t"].is_null());
+        assert!(estimate(47466, &[], &[], &empty)?["hot_mass_t"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn archon_hot_mass_uses_the_largest_drive_once() -> Api<()> {
+        let skills = HashMap::from([(33078, 4)]);
+        // 500MN MWD adds 50 kt. The 50000MN MWD and 10000MN AB each add 500 kt.
+        for [a, b, c] in [[35662, 41249, 41236], [41236, 41249, 35662]] {
+            let fit = [
+                33983, 40348, 33983, 33983, 2605, 2605, 2605, a, b, 41486, c, 11577, 16477, 17938,
+                31163, 31163, 31163,
+            ];
+            let archon = estimate(23757, &fit, &[], &skills)?;
+            assert_eq!(archon["mass_t"], 1_324_000);
+            assert_eq!(archon["hot_mass_t"], 1_824_000);
+        }
         Ok(())
     }
 
