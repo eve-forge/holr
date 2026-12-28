@@ -3768,7 +3768,7 @@ function linkTargetDialog(a) {
     }
     const { body: id } = await api(mapUrl("/links"), { method: "POST", body: {
       a, b, ensure_target: !nodeById(b), direction: "outbound", code: "", signature: "",
-      kind: "unknown", lifetime: "unknown", mass_state: "unknown",
+      kind: "unknown", lifetime: "unknown", mass_state: "fresh",
     } });
     if (state.mapId !== map) return;
     await refreshAfterEdit();
@@ -3848,7 +3848,7 @@ function linkDialog(link, endpoints, origin) {
     describeLinkChoice(control, label.startsWith("<") ? t("Осталось меньше ") + label.slice(1) : label);
   }
   const massState = choiceGroup(conditions, "massState", t("Состояние массы"),
-    { critical: "Verge", reduced: "Half", fresh: t("Норма") }, link?.mass_state || "unknown", massChoiceInk);
+    { critical: "Verge", reduced: "Half", fresh: t("Норма") }, initialGate || !link ? "fresh" : link.mass_state, massChoiceInk);
   function syncMassChoices() {
     const floor = link?.mass_floor;
     for (const control of massState.querySelectorAll("input")) {
@@ -3893,7 +3893,7 @@ function linkDialog(link, endpoints, origin) {
     sizeCleared = link.kind === "unknown" && !initialCode && !link.max_jump_t;
     setSize(linkShipSize(link));
     const values = { linkMode: initialGate ? "gate" : "wormhole", direction: link.direction,
-      lifetime: link.auto_lifetime ? "unknown" : link.lifetime, massState: link.mass_state };
+      lifetime: link.auto_lifetime ? "unknown" : link.lifetime, massState: initialGate ? "fresh" : link.mass_state };
     for (const control of form.querySelectorAll('input[type="radio"]')) {
       control.checked = control.value === values[control.name];
     }
@@ -4073,7 +4073,7 @@ function linkDialog(link, endpoints, origin) {
         ensure_target: Boolean(endpoints.target) && !nodeById(b),
         size_cleared: sizeCleared, expected_links: existing, save_mass: !gate && saveMass.ariaPressed === "true",
         lifetime: gate ? "unknown" : lifetime.value || "unknown",
-        mass_state: gate ? "unknown" : massState.value || "unknown" } });
+        mass_state: gate ? "unknown" : massState.value } });
     } catch (error) {
       if (error.status === 409 && state.mapId === map) {
         await refreshAfterEdit();
