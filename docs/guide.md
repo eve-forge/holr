@@ -26,7 +26,7 @@ Open the map display settings (the gear below the map) to pick a palette. **Wand
 
 **Export** saves the theme as a JSON file with every color. **Import** adds a theme from such a file. Themes are stored in this browser.
 
-**Faction colors** tints systems in Amarr, Caldari, Gallente and Minmatar regions. Khanid and Derelik count as Amarr. It is on by default only in the Wanderer palette.
+**Faction fill** in the Factions section marks systems in Amarr, Caldari, Gallente and Minmatar regions with a picture or with a color you choose. Khanid and Derelik count as Amarr. It is on by default only in the Wanderer palette.
 
 ## Guest access
 

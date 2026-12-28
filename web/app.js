@@ -194,13 +194,13 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("В настройке темы, раздел «Фракции», можно включить заливку систем империй: картинку, как в Wanderer, или свой цвет."),
     t("Shattered-системы отмечены фиолетовым значком над карточкой."),
     t("Если в настройках карты включено удаление пустых веток, оно срабатывает и для истёкших дыр. Ветки с пилотами и отрезанные вручную остаются на карте."),
     t("Новые связи сразу получают статус Fresh. Прежние связи без статуса массы тоже стали Fresh."),
     t("Прыжок через дыру появляется на карте заметно быстрее, обычно за несколько секунд."),
     t("В настройках отображения карты нажмите «Настроить цвета», чтобы изменить любой цвет, фон и форму карточек. Темы можно экспортировать и импортировать."),
     t("Добавлена палитра Wanderer с цветами и фоном его карты."),
-    t("Включите «Цвета фракций», чтобы подкрасить системы Амарр, Калдари, Галлент и Минматар."),
   ]) list.append(elem("li", "", note));
   openDialog(t("Что нового") + " · HOLR " + releaseNotes.textContent, { child: list });
 });
@@ -5532,6 +5532,7 @@ function applyTheme(theme = activeTheme) {
   }
   themeStyle = optionsFor(theme);
   root.dataset.security = themeStyle.security;
+  root.dataset.factionFill = themeStyle["faction-fill"];
   root.style.setProperty("--card-corner", themeStyle.corners);
   const light = theme.colors.pane && isLight(theme.colors.pane);
   root.style.colorScheme = theme.colors.pane ? (light ? "light" : "dark") : "";
@@ -5580,13 +5581,6 @@ function renderPalettes() {
     $("palettes").append(label);
   }
   $("palettes").append(customize);
-  $("faction-tint").checked = factionTint();
-}
-
-// Wanderer paints empire space by default. An explicit choice wins in every theme.
-function factionTint() {
-  const saved = localStorage.getItem("holr.factions");
-  return saved ? saved === "on" : activeTheme.base === "wanderer";
 }
 
 function newTheme(source) {
@@ -5722,9 +5716,10 @@ function openThemeEditor() {
     row.append(elem("span", "", option.name), control, resetButton(option.name, "options", key));
     return row;
   };
-  themeGroups.forEach(({ name: title, colors }, index) => {
-    group(index, title, Object.entries(colors).map(colorRow));
-    if (!index) group("shape", t("Форма"), Object.entries(themeOptions).map(optionRow));
+  const optionRows = id => Object.entries(themeOptions).filter(([, option]) => option.group === id).map(optionRow);
+  themeGroups.forEach(({ id, name: title, colors }, index) => {
+    group(index, title, [...(id ? optionRows(id) : []), ...Object.entries(colors).map(colorRow)]);
+    if (!index) group("shape", t("Форма"), optionRows());
   });
   const sync = () => {
     const values = themeValues();
@@ -5752,10 +5747,6 @@ $("palettes").addEventListener("change", ({ target }) => selectTheme(findTheme(t
 $("customize-theme").addEventListener("click", () => {
   $("viewport-settings").hidePopover();
   openThemeEditor();
-});
-$("faction-tint").addEventListener("change", ({ target }) => {
-  localStorage.setItem("holr.factions", target.checked ? "on" : "off");
-  queueDraw();
 });
 applyTheme();
 renderPalettes();
@@ -6524,9 +6515,10 @@ function createMapCard() {
   const title = elem("div", "map-card-row map-card-heading");
   const detail = elem("div", "map-card-row map-card-detail");
   const ports = elem("div", "map-card-ports");
-  element.append(labels, intel, title, detail, ports);
+  const faction = elem("i", "map-card-faction");
+  element.append(faction, labels, intel, title, detail, ports);
   cardLayer.append(element);
-  return { element, tag, kills, shattered, intel, npc, nearby, title, detail, ports, portElements: new Map(), badgeTitles: [] };
+  return { element, faction, tag, kills, shattered, intel, npc, nearby, title, detail, ports, portElements: new Map(), badgeTitles: [] };
 }
 
 function renderCardPorts(card, entries, center, editable, showFree, active) {
@@ -6652,7 +6644,7 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
   const tagFontSize = Math.max(9, Math.round(12.5 * zoom));
   const tagHeight = Math.max(19, (tagFontSize + 4) / zoom);
   const gradient = themeStyle.statuses === "gradient";
-  const tinted = factionTint();
+  const tinted = themeStyle.factions === "on";
   for (const [index, node] of nodes.entries()) {
     const point = view.scene.points.get(node.id);
     const screen = toScreen(point);
@@ -6737,13 +6729,12 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
     const wash = statusInk && gradient ? `linear-gradient(${node.status === "home" ? 45 : 275}deg, ${
       fade(`var(--${node.status}-bg)`, opacity)}, ${node.status === "looking" ? fade("var(--looking-end)", opacity) : "transparent"})` : "none";
     const faction = tinted && state.kspace.get(node.id)?.faction;
-    const tint = faction ? `linear-gradient(100deg, transparent 25%, ${fade(`var(--faction-${faction})`, .45 * opacity)})` : "none";
     const style = [
       "left:" + left + "px", "top:" + top + "px", "z-index:" + (pointer?.manual?.ids.has(node.id) ? nodes.length : index),
       "--card-unit:" + zoom + "px", "--card-name-size:" + nameSize + "px",
       "--card-caption-size:" + Math.max(7, Math.round(nameSize * .875)) + "px",
       "--card-bg:" + fade(fill, opacity), "--card-ink:" + fade(ink, Math.max(.65, opacity)),
-      "--card-wash:" + wash, "--card-tint:" + tint,
+      "--card-wash:" + wash, "--card-fade:" + opacity,
       "--card-outline:" + outline * zoom + "px",
       "--card-tag-height:" + tagHeight * zoom + "px", "--card-tag-font:" + tagFontSize + "px",
       "--card-tag-left:" + tagOffset + "px",
@@ -6756,6 +6747,8 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
       card.element.style.cssText = style + ";--card-status:" + (gradient ? "transparent" : statusLine || "transparent")
         + ";--card-tag-ink:" + (statusLine || "var(--card-border)") + ";--card-k162-ink:" + (statusInk || "var(--muted)");
     }
+    card.faction.hidden = !faction;
+    if (faction) card.faction.dataset.faction = faction;
     card.element.toggleAttribute("data-route", Boolean(state.routePreview?.nodes.has(node.id)));
     if (active) card.element.dataset.selected = "single";
     else if (endpoint) card.element.dataset.selected = "endpoint";

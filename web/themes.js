@@ -14,7 +14,7 @@ export const themeGroups = [
     "own-pilot": t("Свой пилот"), "badge-text": t("Текст на метках"),
     "kill-top": t("Киллы · верх"), "kill-bottom": t("Киллы · низ"), "npc-badge": t("Киллы NPC"), "nearby-badge": t("Киллы NPC рядом"), shattered: "Shattered",
   } },
-  { name: t("Фракции"), colors: {
+  { id: "factions", name: t("Фракции"), colors: {
     "faction-amarr": t("Амарр"), "faction-caldari": t("Калдари"),
     "faction-gallente": t("Галлент"), "faction-minmatar": t("Минматар"),
   } },
@@ -72,14 +72,17 @@ export const themeOptions = {
   gates: { name: t("Линия ворот"), values: { dashed: t("Пунктир"), solid: t("Сплошная") } },
   frigates: { name: t("Фрегатные дыры"), values: { same: t("Как остальные"), own: t("Свой цвет") } },
   corners: { name: t("Углы карточек"), min: 0, max: 31 },
+  factions: { name: t("Заливка фракции"), group: "factions", values: { off: t("Нет"), on: t("Да") } },
+  "faction-fill": { name: t("Тип заливки"), group: "factions", values: { image: t("Картинка"), color: t("Цвет") } },
 };
-const defaultOptions = { pattern: "stars", statuses: "flat", security: "badge", gates: "dashed", frigates: "same", corners: 10 };
+const defaultOptions = { pattern: "stars", statuses: "flat", security: "badge", gates: "dashed", frigates: "same", corners: 10,
+  factions: "off", "faction-fill": "image" };
 
 // Wanderer colors and shapes come from its default theme, see wormhole-compatibility.LICENSE.
 export const palettes = {
   holr: { name: "HOLR" },
   wanderer: { name: "Wanderer", title: t("Цвета и фон карты как в Wanderer"),
-    options: { pattern: "dots", statuses: "gradient", security: "text", gates: "solid", frigates: "own", corners: 9 } },
+    options: { pattern: "dots", statuses: "gradient", security: "text", gates: "solid", frigates: "own", corners: 9, factions: "on" } },
   graphite: { name: t("Графит"), title: t("Приглушённая тёмная палитра") },
   iris: { name: t("Ирис") },
   taiga: { name: t("Тайга") },
