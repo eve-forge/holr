@@ -10,7 +10,7 @@ Choose Always Hot, Always Cold or Ask for an individual ship. Ask records cold m
 
 ## Empty branches
 
-Admins can enable automatic removal in Map settings. When a hole collapses from mass, HOLR checks both sides. It archives the empty side only if the other has a pinned system or a tracked pilot. Offline pilots count at their last known location. Trade hubs and route destinations have no special protection. Restore the group from Deleted systems, or correct the jump mass in the audit log to restore it if the hole reopens.
+Admins can enable automatic removal in Map settings. When a hole collapses from mass or expires, HOLR checks both sides. It archives the empty side only if the other has a pinned system or a tracked pilot. A branch with pilots inside stays on the map, and so does a branch you cut off by deleting the connection yourself. Offline pilots count at their last known location. Trade hubs and route destinations have no special protection. Restore the group from Deleted systems, or correct the jump mass in the audit log to restore it if the hole reopens.
 
 ## Free layout
 

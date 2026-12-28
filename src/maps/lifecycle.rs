@@ -449,9 +449,16 @@ fn sweep(db: &mut Connection, time: i64, startup: bool) -> Api<usize> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     count += due.len();
+    // Close the whole batch first: neighboring holes often expire on one tick.
+    let mut cuts = HashMap::<i64, Vec<i64>>::new();
     for (id, map) in due {
-        close(&tx, id, time, "time")?;
+        if close_link(&tx, id, time, "time")? {
+            cuts.entry(map).or_default().push(id);
+        }
         dirty.insert(map);
+    }
+    for (map, links) in cuts {
+        archive_detached_branches(&tx, map, &links)?;
     }
     for map in dirty {
         bump(&tx, map)?;
@@ -480,6 +487,14 @@ fn record(db: &Connection, link: i64, time: i64, event: &str) -> Api<()> {
 }
 
 fn close(db: &Connection, link: i64, time: i64, reason: &str) -> Api<()> {
+    if close_link(db, link, time, reason)? {
+        let map = db.query_row("SELECT map_id FROM links WHERE id=?", [link], |r| r.get(0))?;
+        archive_detached_branches(db, map, &[link])?;
+    }
+    Ok(())
+}
+
+fn close_link(db: &Connection, link: i64, time: i64, reason: &str) -> Api<bool> {
     let changed = db.prepare_cached(
         "UPDATE links SET closed_at=?,close_reason=? WHERE id=? AND closed_at IS NULL AND kind<>'gate'",
     )?.execute((time, reason, link))?;
@@ -491,34 +506,27 @@ fn close(db: &Connection, link: i64, time: i64, reason: &str) -> Api<()> {
             "link.collapse"
         };
         record(db, link, time, event)?;
-        if reason == "mass" {
-            archive_detached_branch(db, link)?;
-        }
     }
-    Ok(())
+    Ok(changed != 0)
 }
 
-// Run once, inside the transaction that closed the hole. Only real, visible
+// Run once, inside the transaction that closed the holes. Only real, visible
 // map connections count. Route destinations and trade hubs are not pins.
-fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
-    let Some((map, a, b)) = db
-        .query_row(
-            "SELECT l.map_id,l.a,l.b FROM links l JOIN auto_archive_on_collapse USING(map_id)
+// A connection removed by hand does not come here, so its branch stays.
+fn archive_detached_branches(db: &Connection, map: i64, links: &[i64]) -> Api<()> {
+    let mut query = db.prepare_cached(
+        "SELECT l.a,l.b FROM links l JOIN auto_archive_on_collapse USING(map_id)
          JOIN visible_nodes a ON a.map_id=l.map_id AND a.system_id=l.a
          JOIN visible_nodes b ON b.map_id=l.map_id AND b.system_id=l.b WHERE l.id=?",
-            [link],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            },
-        )
-        .optional()?
-    else {
+    )?;
+    let mut cuts = Vec::<(i64, i64, i64)>::new();
+    for &link in links {
+        let ends = query.query_row([link], |r| Ok((link, r.get(0)?, r.get(1)?)));
+        cuts.extend(ends.optional()?);
+    }
+    if cuts.is_empty() {
         return Ok(());
-    };
+    }
 
     let mut edges = HashMap::<i64, Vec<i64>>::new();
     let mut query =
@@ -529,7 +537,7 @@ fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
         edges.entry(left).or_default().push(right);
         edges.entry(right).or_default().push(left);
     }
-    let component = |start| {
+    let component = |edges: &HashMap<i64, Vec<i64>>, start: i64| {
         let mut visited = HashSet::from([start]);
         let mut stack = vec![start];
         while let Some(current) = stack.pop() {
@@ -543,11 +551,6 @@ fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
         }
         visited
     };
-    let left = component(a);
-    if left.contains(&b) {
-        return Ok(());
-    }
-    let right = component(b);
     // Include offline pilots at their last known location.
     let protected = db
         .prepare_cached(
@@ -557,13 +560,40 @@ fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
         )?
         .query_map([map], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<HashSet<_>>>()?;
-    let detached = match (left.is_disjoint(&protected), right.is_disjoint(&protected)) {
-        (true, false) => left,
-        (false, true) => right,
-        // Never guess which side to discard if both are empty.
-        _ => return Ok(()),
-    };
-    let systems = detached.into_iter().collect::<Vec<_>>();
+    let mut joined = edges.clone();
+    for &(_, a, b) in &cuts {
+        joined.entry(a).or_default().push(b);
+        joined.entry(b).or_default().push(a);
+    }
+    // One deletion for each former chain, so that it can be restored as a whole.
+    let mut seen = HashSet::<i64>::new();
+    for &(link, start, _) in &cuts {
+        if seen.contains(&start) {
+            continue;
+        }
+        let chain = component(&joined, start);
+        seen.extend(&chain);
+        // Never guess which part to discard if all of them are empty.
+        if chain.is_disjoint(&protected) {
+            continue;
+        }
+        let mut detached = HashSet::new();
+        for end in cuts.iter().flat_map(|&(_, a, b)| [a, b]) {
+            if chain.contains(&end) && !detached.contains(&end) {
+                let part = component(&edges, end);
+                if part.is_disjoint(&protected) {
+                    detached.extend(part);
+                }
+            }
+        }
+        if !detached.is_empty() {
+            archive_branch(db, map, link, &detached.into_iter().collect::<Vec<_>>())?;
+        }
+    }
+    Ok(())
+}
+
+fn archive_branch(db: &Connection, map: i64, link: i64, systems: &[i64]) -> Api<()> {
     // A guest's mass report may close the hole, but must not archive a
     // neighboring branch that the reporting account cannot remove.
     if db.query_row(
@@ -577,7 +607,7 @@ fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
             [map],|r|r.get(0)).optional()?;
         if let Some(user) = account {
             let scope = super::Scope::load(db, map, user)?;
-            match scope.delete(db, map, &systems) {
+            match scope.delete(db, map, systems) {
                 Err(crate::Error(
                     axum::http::StatusCode::FORBIDDEN | axum::http::StatusCode::NOT_FOUND,
                     _,
@@ -586,7 +616,7 @@ fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
             }
         }
     }
-    let batch = super::archive_nodes(db, map, None, &systems)?;
+    let batch = super::archive_nodes(db, map, None, systems)?;
     db.execute(
         "INSERT INTO mass_deletions(deletion_id,link_id) VALUES(?,?)",
         (batch.id, link),
@@ -1212,7 +1242,13 @@ mod tests {
         for (setup, reason, removed) in [
             ("", "mass", 2),
             ("DELETE FROM auto_archive_on_collapse", "mass", 0),
-            ("", "time", 0),
+            ("", "time", 2),
+            ("DELETE FROM auto_archive_on_collapse", "time", 0),
+            (
+                "UPDATE characters SET system_id=31001753,online=0 WHERE id=-11",
+                "time",
+                0,
+            ),
             (
                 "UPDATE node_preferences SET pinned=1 WHERE system_id=31001753",
                 "mass",
@@ -1266,6 +1302,48 @@ mod tests {
                 r.get::<_, i64>(0)
             })?;
             assert_eq!(n, removed, "{setup} ({reason})");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn holes_that_expire_together_remove_the_whole_tail_as_one_batch() -> Api<()> {
+        // Home 31001181 -2- 31002238 -5- 31001753. Both holes expire on one tick.
+        for (setup, removed, batches) in [
+            ("", 2, 1),
+            (
+                "UPDATE links SET id=99 WHERE id=2; UPDATE links SET id=2 WHERE id=5",
+                2,
+                1,
+            ),
+            // A pilot at the far end keeps only the part they are in.
+            (
+                "UPDATE characters SET system_id=31001753,online=0 WHERE id=-11",
+                1,
+                1,
+            ),
+        ] {
+            let mut db = fixture()?;
+            let t = now();
+            db.execute_batch(
+                "INSERT INTO auto_archive_on_collapse VALUES(1);
+                UPDATE node_preferences SET pinned=1 WHERE system_id=31001181;",
+            )?;
+            db.execute(
+                "UPDATE links SET first_seen_at=? WHERE id IN (2,5)",
+                [t - MAX_AGE - DAY],
+            )?;
+            db.execute_batch(setup)?;
+            assert_eq!(sweep(&mut db, t, false)?, 2);
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*),count(DISTINCT deletion_id) FROM map_node_deletion_items",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                )?,
+                (removed, batches),
+                "{setup}"
+            );
         }
         Ok(())
     }
