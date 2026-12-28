@@ -90,7 +90,8 @@ def main():
     if missing := old["types"].keys() - rules.keys():
         raise ValueError(f"Missing from the SDE: {sorted(missing)}")
 
-    # Shattered C4-C6: every planet is shattered. One broken planet is not enough.
+    # Shattered systems: every planet is shattered. One broken planet is not enough.
+    # Wormhole rules only need C4-C6, the map marks all of them.
     space = {row["regionID"]: row.get("wormholeClassID") for row in sde["mapRegions"]}
     space_of = {row["constellationID"]: row.get("wormholeClassID") for row in sde["mapConstellations"]}
 
@@ -100,8 +101,9 @@ def main():
     planets = {}
     for planet in sde["mapPlanets"]:
         planets.setdefault(planet["solarSystemID"], set()).add(names[planet["typeID"]])
-    shattered = sorted(id for id, system in systems.items() if 31000000 <= id < 32000000
-                       and system_class(system) in (4, 5, 6) and planets.get(id) == {"Planet (Shattered)"})
+    all_shattered = sorted(id for id in systems if 31000000 <= id < 32000000
+                           and planets.get(id) == {"Planet (Shattered)"})
+    shattered = [id for id in all_shattered if system_class(systems[id]) in (4, 5, 6)]
     pochven = {str(id): s["constellationID"] for id, s in sorted(systems.items()) if s["regionID"] == POCHVEN}
 
     # Route destinations in empire space that can be reached by gate.
@@ -131,6 +133,7 @@ def main():
     statics = json.loads(STATICS.read_text(encoding="utf-8"))
     used = sorted({code for codes in statics["systems"].values() for code in codes})
     statics["types"] = {code: [c.upper() for c in rules[code]["to"]] for code in used}
+    statics["shattered"] = all_shattered
 
     rows = ",\n".join(f'    "{code}": {compact(rule)}' for code, rule in sorted(rules.items()))
     outputs = {

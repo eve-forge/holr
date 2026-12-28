@@ -47,6 +47,7 @@ HOLR is a multi-user mapper written in Rust. One Axum process serves the API, ba
 ## Everything else
 
 - **Automatic mapping.** Tracked pilots add systems and connections as they jump. Gate jumps are optional.
+- **System details.** Class, statics, effect and security on the card, with a mark for Shattered systems.
 - **Signatures.** Paste from the scanner with Ctrl+V. Lazy Delete removes the ones that are gone, with undo.
 - **Wormhole lifetime and mass.** Estimated from the hole type and recorded jumps, with EOL, Half and Verge warnings. Expired and collapsed holes are removed automatically.
 - **Routes.** Safe and Short to trade hubs, pinned systems and your own destinations, including Thera exits from EvE-Scout. Shows risks, travel time and whether your ship fits.
