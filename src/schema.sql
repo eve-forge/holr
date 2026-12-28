@@ -158,7 +158,8 @@ CREATE INDEX IF NOT EXISTS map_node_deletion_history ON map_node_deletions(map_i
 CREATE TABLE IF NOT EXISTS auto_archive_on_collapse (
     map_id INTEGER PRIMARY KEY REFERENCES maps(id) ON DELETE CASCADE
 );
--- Keep the exact deletion batch so a mass correction never undoes a later manual deletion.
+-- Branches removed when a hole collapsed or expired. Keep the exact deletion batch
+-- so a mass correction never undoes a later manual deletion.
 CREATE TABLE IF NOT EXISTS mass_deletions (
     deletion_id INTEGER PRIMARY KEY REFERENCES map_node_deletions(id) ON DELETE CASCADE,
     link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE

@@ -194,6 +194,7 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("Если в настройках карты включено удаление пустых веток, оно срабатывает и для истёкших дыр. Ветки с пилотами и отрезанные вручную остаются на карте."),
     t("Новые связи сразу получают статус Fresh. Прежние связи без статуса массы тоже стали Fresh."),
     t("Прыжок через дыру появляется на карте заметно быстрее, обычно за несколько секунд."),
     t("В настройках отображения карты нажмите «Настроить цвета», чтобы изменить любой цвет, фон и форму карточек. Темы можно экспортировать и импортировать."),
@@ -3571,7 +3572,7 @@ function deletionsDialog() {
       for (const entry of entries) {
         const names = entry.systems.map(system => system.name).join(", ");
         const timestamp = dateTime.format(entry.deleted_at * 1000);
-        const reason = entry.collapsed ? t("Схлопывание по массе") : entry.deleted_by;
+        const reason = entry.cut === "time" ? t("Дыра истекла по времени") : entry.cut ? t("Схлопывание по массе") : entry.deleted_by;
         const item = row(names, [timestamp, reason].filter(Boolean).join(" · "));
         item.classList.add("deletion-row");
         const pending = entry.systems.filter((system) => !system.restored).length;

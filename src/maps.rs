@@ -1735,7 +1735,7 @@ pub struct DeletionPage {
 #[derive(Serialize)]
 pub struct NodeDeletion {
     id: i64,
-    collapsed: bool,
+    cut: Option<String>,
     deleted_by: Option<String>,
     deleted_at: i64,
     systems: Vec<DeletedSystem>,
@@ -1759,7 +1759,7 @@ pub async fn node_deletions(
         access(db, map, user, Role::Member)?;
         let mut query = db.prepare_cached(
             "SELECT d.id,u.name,d.deleted_at,n.name,i.ordinal,i.restored_at IS NOT NULL,
-                EXISTS(SELECT 1 FROM mass_deletions md WHERE md.deletion_id=d.id)
+                (SELECT l.close_reason FROM mass_deletions md JOIN links l ON l.id=md.link_id WHERE md.deletion_id=d.id)
              FROM (SELECT * FROM map_node_deletions WHERE map_id=?1 AND id<?2 ORDER BY id DESC LIMIT 30) d
              JOIN map_node_deletion_items i ON i.deletion_id=d.id
              JOIN nodes n ON n.map_id=i.map_id AND n.system_id=i.system_id
@@ -1771,7 +1771,7 @@ pub async fn node_deletions(
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
             if history.last().is_none_or(|entry| entry.id != id) {
-                history.push(NodeDeletion { id, deleted_by: row.get(1)?, deleted_at: row.get(2)?, collapsed: row.get(6)?, systems: Vec::new() });
+                history.push(NodeDeletion { id, deleted_by: row.get(1)?, deleted_at: row.get(2)?, cut: row.get(6)?, systems: Vec::new() });
             }
             history.last_mut().unwrap().systems.push(DeletedSystem {
                 name: row.get(3)?, ordinal: row.get(4)?, restored: row.get(5)?,
