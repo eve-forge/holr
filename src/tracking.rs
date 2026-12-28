@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     extract::{Path, State},
@@ -423,53 +427,95 @@ pub(crate) fn bump_pilot_maps(db: &Connection, id: i64) -> Api<()> {
     Ok(())
 }
 
+// Each tracker polls on its own schedule, so a slow pilot cannot hold back the rest.
+// The limit bounds the load on ESI and the database, however many pilots are due.
+const MAX_POLLS: usize = 16;
+const TARGET_REFRESH: Duration = Duration::from_secs(5);
+
+async fn targets(app: &App) -> Api<Vec<Target>> {
+    app.db(|db| {
+        let targets = db.prepare_cached("SELECT c.id,c.secret,c.system_id,c.online,CASE WHEN c.status='ok' THEN c.seen_at END,c.ship_type_id FROM characters c
+            WHERE c.status<>'revoked' AND (c.id IN (SELECT character_id FROM map_tracking)
+            OR EXISTS(SELECT 1 FROM account_characters a JOIN sessions s ON s.user_id=a.user_id
+                      WHERE a.character_id=c.id AND s.expires>?))")?
+            .query_map([now()], |r| Ok(Target { id:r.get(0)?,secret:r.get(1)?,system_id:r.get(2)?,online:r.get(3)?,seen_at:r.get(4)?,ship_type_id:r.get(5)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(targets)
+    }).await
+}
+
+// Trackers in `busy` are being polled and may hold a newer secret than `targets`.
+// The next refresh checks them.
+fn sync_targets(
+    idle: &mut HashMap<i64, Tracker>,
+    busy: &HashMap<tokio::task::Id, i64>,
+    targets: Vec<Target>,
+) {
+    let mut previous = std::mem::take(idle);
+    let busy: HashSet<i64> = busy.values().copied().collect();
+    for target in targets {
+        let id = target.id;
+        if busy.contains(&id) {
+            continue;
+        }
+        let tracker = previous
+            .remove(&id)
+            .filter(|tracker| tracker.target.secret == target.secret)
+            .unwrap_or_else(|| Tracker::new(target));
+        idle.insert(id, tracker);
+    }
+}
+
 pub async fn run(app: App, sso: Arc<Sso>) {
-    let mut active = HashMap::<i64, Tracker>::new();
-    let mut timer = tokio::time::interval(Duration::from_secs(5));
+    let mut idle = HashMap::<i64, Tracker>::new();
+    let mut busy = HashMap::<tokio::task::Id, i64>::new();
+    let mut jobs = JoinSet::<Tracker>::new();
+    let mut refreshed: Option<Instant> = None;
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        timer.tick().await;
-        let Ok(targets) = app.db(|db| {
-            let targets = db.prepare_cached("SELECT c.id,c.secret,c.system_id,c.online,CASE WHEN c.status='ok' THEN c.seen_at END,c.ship_type_id FROM characters c
-                WHERE c.status<>'revoked' AND (c.id IN (SELECT character_id FROM map_tracking)
-                OR EXISTS(SELECT 1 FROM account_characters a JOIN sessions s ON s.user_id=a.user_id
-                          WHERE a.character_id=c.id AND s.expires>?))")?
-                .query_map([now()], |r| Ok(Target { id:r.get(0)?,secret:r.get(1)?,system_id:r.get(2)?,online:r.get(3)?,seen_at:r.get(4)?,ship_type_id:r.get(5)? }))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(targets)
-        }).await else { continue; };
-
-        let mut previous = std::mem::take(&mut active);
-        let mut due = Vec::new();
-        for target in targets {
-            let id = target.id;
-            let tracker = previous
-                .remove(&id)
-                .filter(|tracker| tracker.target.secret == target.secret)
-                .unwrap_or_else(|| Tracker::new(target));
-            if tracker.next <= now() {
-                due.push(tracker);
-            } else {
-                active.insert(id, tracker);
-            }
-        }
-        due.sort_unstable_by_key(|tracker| tracker.next);
-        for batch in due.chunks_mut(8) {
-            let mut jobs = JoinSet::new();
-            for tracker in batch {
-                let mut tracker = std::mem::take(tracker);
-                let app = app.clone();
-                let sso = sso.clone();
-                jobs.spawn(async move {
-                    tracker.poll(&app, &sso).await;
-                    tracker
-                });
-            }
-            while let Some(result) = jobs.join_next().await {
-                if let Ok(tracker) = result {
-                    active.insert(tracker.target.id, tracker);
+        tokio::select! {
+            _ = timer.tick() => {
+                if refreshed.is_none_or(|time| time.elapsed() >= TARGET_REFRESH)
+                    && let Ok(targets) = targets(&app).await
+                {
+                    sync_targets(&mut idle, &busy, targets);
+                    refreshed = Some(Instant::now());
                 }
             }
+            Some(result) = jobs.join_next_with_id() => match result {
+                Ok((job, tracker)) => {
+                    busy.remove(&job);
+                    idle.insert(tracker.target.id, tracker);
+                }
+                // The next refresh starts a new tracker for this pilot.
+                Err(error) => {
+                    busy.remove(&error.id());
+                }
+            },
+        }
+        let free = MAX_POLLS - jobs.len();
+        if free == 0 {
+            continue;
+        }
+        let time = now();
+        let mut due: Vec<_> = idle
+            .values()
+            .filter(|tracker| tracker.next <= time)
+            .map(|tracker| (tracker.next, tracker.target.id))
+            .collect();
+        due.sort_unstable();
+        for (_, id) in due.into_iter().take(free) {
+            let Some(mut tracker) = idle.remove(&id) else {
+                continue;
+            };
+            let app = app.clone();
+            let sso = sso.clone();
+            let job = jobs.spawn(async move {
+                tracker.poll(&app, &sso).await;
+                tracker
+            });
+            busy.insert(job.id(), id);
         }
     }
 }
@@ -500,6 +546,10 @@ const MOVEMENT_WINDOW: i64 = 120;
 const RETRY_DELAY: i64 = 15;
 // ESI's ship response can still be cached when location has already changed.
 const SHIP_CACHE_SECONDS: i64 = 5;
+// ESI refreshes a location every 5 seconds. Polling at the same pace uses about half
+// of a pilot's char-location limit (1200 tokens per 15 minutes) at worst.
+const LOCATION_SECONDS: i64 = 5;
+const SAMPLE_SECONDS: i64 = 10;
 
 struct Position {
     system: i64,
@@ -663,7 +713,23 @@ impl Tracker {
             let location = location?;
             let system = location.solar_system_id;
             let docked = location.station_id.is_some() || location.structure_id.is_some();
-            let ship = ship.ok();
+            let has_ship = ship.is_ok();
+            // The ship is polled less often. Look again on arrival, so that the
+            // passage gets the hull that jumped. A failure keeps the last sample.
+            let arrived = self
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous.system != system);
+            if arrived && has_ship && self.ship.checked_at < self.location.checked_at {
+                let scheduled = std::mem::take(&mut self.ship.next);
+                if sample(app, &mut self.ship, id, "ship", bearer)
+                    .await
+                    .is_err()
+                {
+                    self.ship.next = scheduled;
+                }
+            }
+            let ship = self.ship.data.as_ref().filter(|_| has_ship);
             let ship_id = ship.map(|ship| ship.ship_item_id);
             let ship_type = ship.map(|ship| ship.ship_type_id);
             if let Some(id) = ship_type {
@@ -942,6 +1008,14 @@ fn infer_passage(db: &Connection, pilot: i64, jump: Movement, ship: &str, mass: 
     Ok(!inserted.is_empty())
 }
 
+// Measured by the server's own clock, so a skewed local one does not delay the next poll.
+fn cache_seconds(headers: &HeaderMap) -> Option<i64> {
+    let date = |key| httpdate::parse_http_date(headers.get(key)?.to_str().ok()?).ok();
+    let start = date(header::DATE).unwrap_or_else(std::time::SystemTime::now);
+    let left = date(header::EXPIRES)?.duration_since(start);
+    Some(left.map_or(0, |left| left.as_secs() as i64))
+}
+
 async fn sample<'a, T: serde::de::DeserializeOwned>(
     app: &App,
     slot: &'a mut Sample<T>,
@@ -968,16 +1042,15 @@ async fn sample<'a, T: serde::de::DeserializeOwned>(
         app.eve.note_esi(&response);
         let status = response.status();
         let schedule = || {
-            let time = now();
-            let expires = response
-                .headers()
-                .get(header::EXPIRES)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| httpdate::parse_http_date(v).ok())
-                .and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|v| v.as_secs() as i64)
-                .unwrap_or(time + 60);
-            expires.max(time + 10)
+            let shortest = if endpoint == "location" {
+                LOCATION_SECONDS
+            } else {
+                SAMPLE_SECONDS
+            };
+            now()
+                + cache_seconds(response.headers())
+                    .unwrap_or(60)
+                    .max(shortest)
         };
         if status == StatusCode::NOT_MODIFIED {
             slot.next = schedule();
@@ -1264,6 +1337,72 @@ mod tests {
         assert_eq!(after["links"][0]["id"], before["links"][0]["id"]);
         assert_eq!(after["links"][0]["count"], 1);
         assert_eq!(after["links"][0]["passed_t"], 32);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_time_ignores_local_clock_skew() {
+        let headers = |date: &str, expires: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::DATE, date.parse().unwrap());
+            headers.insert(header::EXPIRES, expires.parse().unwrap());
+            headers
+        };
+        let start = "Mon, 01 Jan 2024 10:00:00 GMT";
+        let later = "Mon, 01 Jan 2024 10:00:05 GMT";
+        assert_eq!(cache_seconds(&headers(start, later)), Some(5));
+        assert_eq!(cache_seconds(&headers(later, start)), Some(0));
+        assert_eq!(cache_seconds(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn target_refresh_keeps_history_and_leaves_running_polls_alone() {
+        let target = |id, secret: u8| Target {
+            id,
+            secret: vec![secret],
+            ..Default::default()
+        };
+        let tracker = |id, secret| {
+            let mut tracker = Tracker::new(target(id, secret));
+            tracker.next = 77;
+            tracker
+        };
+        let mut idle = HashMap::from([1, 2, 3].map(|id| (id, tracker(id, 1))));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let job = runtime.spawn(async {}).id();
+        let busy = HashMap::from([(job, 4)]);
+        // Pilot 2 signed in again, pilot 3 left, pilot 4 is being polled and 5 is new.
+        let fresh = vec![target(1, 1), target(2, 2), target(4, 1), target(5, 1)];
+        sync_targets(&mut idle, &busy, fresh);
+        let mut next: Vec<_> = idle.iter().map(|(id, t)| (*id, t.next)).collect();
+        next.sort_unstable();
+        assert_eq!(next, [(1, 77), (2, 0), (5, 0)]);
+    }
+
+    #[tokio::test]
+    async fn loop_polls_a_new_pilot_without_waiting_for_the_next_refresh() -> Api<()> {
+        let (app, sso, _) = jump_fixture().await?;
+        // ESI is unavailable here, so a finished poll marks the pilot as stale.
+        let status = |app: App| async move {
+            app.db(|db| {
+                Ok(
+                    db.query_row("SELECT status FROM characters WHERE id=2", [], |r| {
+                        r.get::<_, String>(0)
+                    })?,
+                )
+            })
+            .await
+        };
+        assert_eq!(status(app.clone()).await?, "ok");
+        let worker = tokio::spawn(run(app.clone(), Arc::new(sso)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while status(app.clone()).await? != "stale" {
+            assert!(Instant::now() < deadline, "the pilot was not polled");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        worker.abort();
         Ok(())
     }
 
@@ -1689,7 +1828,7 @@ mod tests {
         assert_eq!(fresh["count"], 1);
         assert_eq!(fresh["passed_t"], 1271);
         assert_eq!(fresh["manual_count"], 0);
-        assert_eq!(fresh["mass_state"], "unknown");
+        assert_eq!(fresh["mass_state"], "fresh");
         assert!(fresh["mass_floor"].is_null());
         assert_ne!(fresh["id"], 1);
         assert_eq!(fresh["signature"], "");

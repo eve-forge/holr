@@ -250,6 +250,12 @@ pub fn migrate_link_settings(db: &mut Connection) -> rusqlite::Result<()> {
              UPDATE maps SET revision=revision+1 WHERE id IN (SELECT map_id FROM links WHERE kind='unknown');"
         )?;
     }
+    // Mass is unknown only for gates. Older versions also stored it for new wormholes.
+    tx.execute_batch(
+        "UPDATE maps SET revision=revision+1 WHERE id IN
+            (SELECT map_id FROM links WHERE mass_state='unknown' AND kind<>'gate');
+         UPDATE links SET mass_state='fresh' WHERE mass_state='unknown' AND kind<>'gate';",
+    )?;
     lifecycle::migrate(&tx)?;
     tx.commit()
 }
@@ -1870,8 +1876,13 @@ impl LinkEdit {
             self.max_jump_t = None;
             self.total_mass_t = None;
             self.save_mass = Some(false);
-        } else if let Some(limit) = wormhole_jump_mass(&self.code) {
-            self.max_jump_t = Some(limit);
+        } else {
+            if self.mass_state == "unknown" {
+                self.mass_state = "fresh".into();
+            }
+            if let Some(limit) = wormhole_jump_mass(&self.code) {
+                self.max_jump_t = Some(limit);
+            }
         }
         if self.kind == "gate" || self.direction == "both" {
             self.direction = "unknown".into();
@@ -1995,7 +2006,7 @@ impl LinkSettings {
                     WHEN kind<>'gate' AND direction IN ('outbound','inbound') THEN direction
                     ELSE 'unknown' END,
                 mass_state=CASE WHEN ?1='GATE' OR (?1 IS NULL AND kind='gate') THEN 'unknown'
-                    ELSE COALESCE(?5,mass_state) END,
+                    ELSE COALESCE(NULLIF(?5,'unknown'),NULLIF(mass_state,'unknown'),'fresh') END,
                 lifetime=CASE WHEN ?1='GATE' OR (?1 IS NULL AND kind='gate') THEN 'unknown'
                     ELSE COALESCE(?6,lifetime) END,
                 size_cleared=CASE WHEN ?1='GATE' OR ?4 IS NOT NULL AND ?4<>'unknown' THEN 0
@@ -2207,7 +2218,7 @@ pub fn discover_tracked_jump(
             code: String::new(),
             kind: if gate { "gate" } else { "unknown" }.into(),
             lifetime: "unknown".into(),
-            mass_state: "unknown".into(),
+            mass_state: if gate { "unknown" } else { "fresh" }.into(),
             save_mass: None,
             total_mass_t: None,
             max_jump_t: None,
@@ -3015,6 +3026,7 @@ mod tests {
             assert_eq!(hole.code, "S199");
             assert_eq!(hole.direction, "outbound");
             assert!(hole.max_jump_t.is_some());
+            assert_eq!(hole.mass_state, "fresh");
             assert!(!hole.save_mass);
             Ok(())
         })
@@ -3119,9 +3131,13 @@ mod tests {
              INSERT INTO nodes(map_id,system_id,name,security,class,ordinal)
              VALUES(1,31002538,'Shattered',-1,'C5',9);
              UPDATE links SET a=31002538,b=30002542,code='K162',kind='unknown',
-                max_jump_t=NULL,total_mass_t=NULL,direction='unknown' WHERE id=2;",
+                max_jump_t=NULL,total_mass_t=NULL,direction='unknown',mass_state='unknown' WHERE id=2;",
         )?;
         migrate_link_settings(&mut db)?;
+        // Existing holes become Fresh, while the demo gate has no mass at all.
+        for link in read_snapshot(&db, 1, "test".into(), 1)?.links {
+            assert_eq!(link.mass_state == "unknown", link.kind == "gate");
+        }
         let read = |db: &Connection| -> Api<Link> {
             Ok(read_snapshot(db, 1, "test".into(), 1)?.links.remove(1))
         };
@@ -3162,6 +3178,7 @@ mod tests {
         assert!(request.ensure_target);
         let mut link = request.link;
         link.fields.normalize()?;
+        assert_eq!(link.fields.mass_state, "fresh");
         let jita = System {
             id: link.b,
             name: "Jita".into(),
