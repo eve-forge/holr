@@ -14,6 +14,7 @@ use axum::{
 };
 use rusqlite::Connection;
 use serde::Deserialize;
+use serde_json::json;
 use tokio::sync::{broadcast, watch};
 
 use crate::{Api, App, Error, auth, maps};
@@ -36,6 +37,8 @@ struct Channels {
     // Snapshot invalidations coalesce, but distinct pings need separate delivery.
     updates: watch::Sender<()>,
     rallies: broadcast::Sender<Rally>,
+    // Systems with a new kill, for map rooms only.
+    kills: broadcast::Sender<i64>,
 }
 
 #[derive(Clone, Default)]
@@ -46,6 +49,7 @@ struct Subscription {
     room: Room,
     updates: watch::Receiver<()>,
     rallies: broadcast::Receiver<Rally>,
+    kills: broadcast::Receiver<i64>,
 }
 
 impl Drop for Subscription {
@@ -74,12 +78,14 @@ impl Hub {
         let channels = rooms.entry(room).or_insert_with(|| Channels {
             updates: watch::channel(()).0,
             rallies: broadcast::channel(32).0,
+            kills: broadcast::channel(32).0,
         });
         Subscription {
             hub: self.clone(),
             room,
             updates: channels.updates.subscribe(),
             rallies: channels.rallies.subscribe(),
+            kills: channels.kills.subscribe(),
         }
     }
 
@@ -103,6 +109,16 @@ impl Hub {
             db.execute("DELETE FROM live_dirty", [])?;
         }
         self.publish_rallies(db)
+    }
+
+    pub fn kill(&self, db: &Connection, system: i64) -> rusqlite::Result<()> {
+        let mut maps = db.prepare_cached("SELECT map_id FROM visible_nodes WHERE system_id=?")?;
+        for map in maps.query_map([system], |r| r.get(0))? {
+            if let Some(channels) = self.0.lock().unwrap().get(&Room::Map(map?)) {
+                let _ = channels.kills.send(system);
+            }
+        }
+        Ok(())
     }
 
     fn publish_rallies(&self, db: &Connection) -> rusqlite::Result<()> {
@@ -197,6 +213,10 @@ async fn stream(
     let Room::Account(id) = account.room else {
         return;
     };
+    let (mut updates, mut kills) = match &mut map {
+        Some(map) => (Some(&mut map.updates), Some(&mut map.kills)),
+        None => (None, None),
+    };
     let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
     heartbeat.tick().await;
     let mut awaiting_pong = false;
@@ -207,7 +227,7 @@ async fn stream(
         let mut check_map = topics.map;
         let message = tokio::select! {
             _ = account.updates.changed() => Message::Text("list".into()),
-            _ = async { if let Some(m) = &mut map { let _ = m.updates.changed().await; } },
+            _ = async { if let Some(updates) = &mut updates { let _ = updates.changed().await; } },
                 if topics.map.is_some() => Message::Text("map".into()),
             event = account.rallies.recv() => {
                 let Ok(rally) = event else { continue };
@@ -217,6 +237,12 @@ async fn stream(
                 if app.db(move |db| maps::permissions::Scope::load(db,map,id)?.node(system,false)).await.is_err() {continue;}
                 check_map = Some(map);
                 rally.message
+            }
+            event = async { match &mut kills { Some(kills) => kills.recv().await, None => std::future::pending().await } } => {
+                let (Ok(system), Some(map)) = (event, topics.map) else { continue };
+                // A guest must not learn about systems outside their chains.
+                if app.db(move |db| maps::permissions::Scope::load(db,map,id)?.node(system,false)).await.is_err() {continue;}
+                Message::Text(json!({"type":"kill","system":system}).to_string().into())
             }
             _=heartbeat.tick()=> {
                 if awaiting_pong {break;}
@@ -253,7 +279,6 @@ async fn stream(
 mod tests {
     use super::*;
     use futures_util::StreamExt;
-    use serde_json::json;
     use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 
     async fn check_member_links(request: impl Fn(usize, &str, &str) -> reqwest::RequestBuilder) {
@@ -1246,6 +1271,36 @@ mod tests {
         for field in ["nodes", "links", "pilots", "chain_order"] {
             assert_eq!(revoked[field], json!([]));
         }
+        // A kill reaches everyone who sees the system, and nobody else on the map.
+        let mut creator = ws(1, &origin).await.unwrap().0;
+        let mut guest = ws(2, &origin).await.unwrap().0;
+        for socket in [&mut creator, &mut guest] {
+            assert_eq!(
+                socket.next().await.unwrap().unwrap().to_text().unwrap(),
+                "ready"
+            );
+        }
+        let live = service.live.clone();
+        service
+            .db(move |db| {
+                live.kill(db, 31001181)?;
+                live.kill(db, 31009999)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(2), creator.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let event: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(event, json!({"type":"kill","system":31001181}));
+        for (name, socket) in [("creator", &mut creator), ("guest", &mut guest)] {
+            let extra = tokio::time::timeout(Duration::from_millis(200), socket.next()).await;
+            assert!(extra.is_err(), "{name} received {extra:?}");
+        }
+        drop((creator, guest));
         assert_eq!(
             patch(json!({"rally":true,"rally_client":1}))
                 .await

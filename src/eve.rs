@@ -1,4 +1,5 @@
 pub mod intel;
+pub mod killstream;
 mod thera;
 pub mod travel;
 
@@ -48,7 +49,10 @@ pub struct Eve {
     map_routes: Cache<(MapRouteInput, Lawless), Arc<Vec<MapRoute>>>,
     types: Cache<i64, Arc<Ship>>,
     routes: Cache<(i64, i64, Preference), Arc<Route>>,
-    kills: Cache<i64, Arc<KillFeed>>,
+    // The second part is the newest live kill, so a new one never meets an old answer.
+    kills: Cache<(i64, i64), Arc<KillFeed>>,
+    kill_pages: Cache<i64, Arc<KillPages>>,
+    recent_kills: std::sync::Mutex<killstream::Recent>,
     alliance_tickers: Cache<i64, String>,
     names: Cache<i64, String>,
     directory: Cache<String, Vec<Entity>>,
@@ -56,6 +60,7 @@ pub struct Eve {
     kill_slot: Semaphore,
     esi_pause: AtomicI64,
     kill_pause: AtomicI64,
+    feed_pause: AtomicI64,
     last_kill_request: AtomicI64,
 }
 
@@ -346,6 +351,12 @@ impl Eve {
                 .max_capacity(512)
                 .time_to_live(Duration::from_secs(180))
                 .build(),
+            // Their list changes at most once an hour. The live feed fills the gap.
+            kill_pages: Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(900))
+                .build(),
+            recent_kills: Default::default(),
             alliance_tickers: Cache::builder()
                 .max_capacity(2048)
                 .time_to_live(Duration::from_secs(86400))
@@ -362,6 +373,7 @@ impl Eve {
             kill_slot: Semaphore::new(1),
             esi_pause: AtomicI64::new(0),
             kill_pause: AtomicI64::new(0),
+            feed_pause: AtomicI64::new(0),
             last_kill_request: AtomicI64::new(0),
         })
     }
@@ -1311,7 +1323,7 @@ pub async fn route(
     Ok(Json(result))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct KillParticipant {
     character_id: Option<i64>,
     corporation_id: Option<i64>,
@@ -1321,12 +1333,12 @@ struct KillParticipant {
     #[serde(default)]
     final_blow: bool,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Zkb {
     #[serde(rename = "totalValue")]
     total_value: f64,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Zkill {
     killmail_id: i64,
     killmail_time: String,
@@ -1489,7 +1501,7 @@ pub struct KillFeed {
     fetched_at: i64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct KillPages {
     seen: HashSet<i64>,
     times: Vec<String>,
@@ -1539,16 +1551,27 @@ pub async fn kills(
 ) -> Api<Json<Arc<KillFeed>>> {
     auth::user(&app, &headers).await?;
     let eve = &app.eve;
+    let live = eve.recent_kills.lock().unwrap().in_system(system, now());
+    let newest = live.last().map_or(0, |report| report.killmail_id);
     let result = eve
         .kills
-        .try_get_with(system, async {
+        .try_get_with((system, newest), async {
             eve.system(system).await?;
-            let mut reports = KillPages::default();
-            for page in 1..=100 {
-                if !reports.add(system, eve.kill_page(system, page).await?) {
-                    break;
-                }
-            }
+            let listed = eve
+                .kill_pages
+                .try_get_with(system, async {
+                    let mut reports = KillPages::default();
+                    for page in 1..=100 {
+                        if !reports.add(system, eve.kill_page(system, page).await?) {
+                            break;
+                        }
+                    }
+                    Ok::<_, Error>(Arc::new(reports))
+                })
+                .await
+                .map_err(|e: Arc<Error>| (*e).clone())?;
+            let mut reports = (*listed).clone();
+            reports.add(system, live);
             let KillPages {
                 times, latest: raw, ..
             } = reports;
