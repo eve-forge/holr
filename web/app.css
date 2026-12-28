@@ -911,6 +911,7 @@ dialog:has(#map-settings) h2 { overflow: hidden; white-space: nowrap; text-overf
 .system-info dd + dt { margin-top: 6px; }
 .system-statics { display: flex; gap: 4px 12px; flex-wrap: wrap; }
 .system-statics strong { margin-left: 4px; font-size: .85em; vertical-align: .13em; }
+.system-statics small { margin-left: 6px; color: var(--muted); }
 .inspector .map-pilot-entry { font-size: .8rem; gap: 5px; padding: 3px 0; }
 .inspector .map-pilot-name { font-weight: 550; }
 .inspector .tracking-toggle { padding: 0; gap: 5px; font-size: .79rem; color: var(--muted); }
