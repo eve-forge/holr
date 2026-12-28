@@ -83,7 +83,7 @@ const widthControl = viewportSlider("link-width", "holr.linkWidth", () => {
 let linkWidth = widthControl.valueAsNumber / 100;
 const state = {
   me: null, maps: [], invitations: [], mapId: null, map: null, role: "", tag: "", selection: null,
-  generation: 0, loadingMap: false, feeds: new Map(), feedsPending: new Set(), passage: null,
+  generation: 0, loadingMap: false, feeds: new Map(), feedsPending: new Set(), feedsStale: new Set(), passage: null,
   routeLists: { common: {}, personal: {} },
   routeOrigin: null, routeTargets: [], routePreview: null, routePin: null,
   layout: null, graph: null, chain: null, chainIndex: null, isolatedRoots: new Map(), isolated: new Map(), pilotsBySystem: new Map(), weather: null, weatherPending: false,
@@ -194,6 +194,7 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("Новые киллы появляются на карте почти сразу, без задержки до часа."),
     t("В панели системы рядом со статиками показана их общая масса."),
     t("Хвосты букв в названиях систем больше не обрезаются."),
     t("В настройке темы, раздел «Фракции», можно включить заливку систем империй: картинку, как в Wanderer, или свой цвет."),
@@ -386,6 +387,7 @@ function connectLive() {
     if (data.startsWith("{")) {
       const event = JSON.parse(data);
       if (event.type === "rally") showRally(event);
+      else if (event.type === "kill") refreshKillFeed(event.system);
       return;
     }
     if (data === "ready") failures = 0;
@@ -3196,9 +3198,21 @@ async function loadKillFeed(id) {
     state.feeds.set(id, { ...previous, error: error.message, refreshAt: Date.now() + 120000 });
   } finally {
     state.feedsPending.delete(id);
+    if (state.feedsStale.delete(id)) state.feeds.get(id).refreshAt = 0;
   }
   if (selectedNode()?.id === id) renderInspector();
   if (mapCards.has(id)) queueDraw();
+}
+
+// The server heard about a new kill. Other systems on the map keep their schedule.
+function refreshKillFeed(id) {
+  if (state.feedsPending.has(id)) {
+    state.feedsStale.add(id);
+    return;
+  }
+  const feed = state.feeds.get(id);
+  if (feed) feed.refreshAt = 0;
+  if (feed || selectedNode()?.id === id || mapCards.has(id)) loadKillFeed(id);
 }
 
 // One background lookup at a time. Selecting a system always gets priority.

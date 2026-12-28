@@ -195,6 +195,7 @@ async fn run() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tokio::spawn(maps::run_expiry(app.clone()));
     tokio::spawn(eve::intel::collect(app.clone()));
+    tokio::spawn(eve::killstream::follow(app.clone()));
     tracing::info!(address = %listener.local_addr()?, demo = app.sso.is_none(), "HOLR ready");
     axum::serve(listener, router(app))
         .with_graceful_shutdown(shutdown())

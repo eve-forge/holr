@@ -680,6 +680,7 @@ const english = Object.freeze({
   "В настройке темы, раздел «Фракции», можно включить заливку систем империй: картинку, как в Wanderer, или свой цвет.": "The Factions section of the theme settings can fill empire systems with a picture, as in Wanderer, or with your own color.",
   "В панели системы рядом со статиками показана их общая масса.": "The system panel shows the total mass of each static.",
   "Хвосты букв в названиях систем больше не обрезаются.": "Letters such as g and y are no longer cut off in system names.",
+  "Новые киллы появляются на карте почти сразу, без задержки до часа.": "New kills appear on the map almost at once, without a delay of up to an hour.",
   "Киллы NPC рядом": "Nearby NPC kills",
   "Shattered-системы отмечены фиолетовым значком над карточкой.": "Shattered systems have a purple icon above the card.",
   "Фракции": "Factions",
