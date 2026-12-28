@@ -105,4 +105,4 @@ EVE Online and game-related materials belong to their respective owners. HOLR is
 
 ## License
 
-HOLR code is distributed under the [MIT License](LICENSE). The community data on statics and wormhole origins is based on [Wanderer](https://github.com/wanderer-industries/wanderer), whose MIT license is kept in [src/wormhole-compatibility.LICENSE](src/wormhole-compatibility.LICENSE).
+HOLR code is distributed under the [MIT License](LICENSE). The community data on statics and wormhole origins and the faction pictures come from [Wanderer](https://github.com/wanderer-industries/wanderer), whose MIT license is kept in [src/wormhole-compatibility.LICENSE](src/wormhole-compatibility.LICENSE).

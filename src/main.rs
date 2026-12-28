@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -303,6 +303,10 @@ fn router(app: App) -> Router {
             get(|| async { asset("image/svg+xml", include_str!("../web/holr.svg")) }),
         )
         .route(
+            "/factions/{name}",
+            get(|Path(name): Path<String>| async move { faction_image(&name) }),
+        )
+        .route(
             "/wormhole-types.json",
             get(|| async { asset("application/json", maps::WORMHOLE_TYPES) }),
         )
@@ -440,6 +444,18 @@ fn router(app: App) -> Router {
             response_headers,
         ))
         .with_state(app)
+}
+
+// Nebula pictures from Wanderer Industries (MIT, see wormhole-compatibility.LICENSE), scaled down.
+fn faction_image(name: &str) -> Response {
+    let image: &'static [u8] = match name {
+        "amarr.webp" => include_bytes!("../web/factions/amarr.webp"),
+        "caldari.webp" => include_bytes!("../web/factions/caldari.webp"),
+        "gallente.webp" => include_bytes!("../web/factions/gallente.webp"),
+        "minmatar.webp" => include_bytes!("../web/factions/minmatar.webp"),
+        _ => return Error::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, "image/webp")], image).into_response()
 }
 
 fn asset(content_type: &'static str, content: &'static str) -> Response {

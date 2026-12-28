@@ -83,7 +83,7 @@
   --frigate: #d4f0ff; --badge-ink: var(--on-accent); --save-mass: var(--badge);
   --size-frigate: var(--badge); --size-medium: var(--badge); --size-heavy: var(--badge); --size-capital: var(--badge);
   --route-hs: #70dcaf; --route-ls: #e8a866; --route-ns: #da829d; --route-poch: #ad95ef; --route-lawless: #ff465e;
-  --faction-amarr: #d9a93a; --faction-caldari: #4b9bd8; --faction-gallente: #45b27b; --faction-minmatar: #cf5a3c;
+  --faction-amarr: #dccfae; --faction-caldari: #4b9bd8; --faction-gallente: #45b27b; --faction-minmatar: #cf5a3c;
   --lift: #0005; --backdrop: #060b12c9;
   --card-corner: 10;
 }
@@ -113,7 +113,7 @@
   --effect-pulsar: #5c96bb; --effect-red-giant: #aa4646; --effect-wolf-rayet: #b27458;
   --badge-text: #e6e6e5; --kill-top: #b5743f; --kill-bottom: #834326; --npc-badge: #3a4552; --nearby-badge: #4b3b81; --shattered: #70497f;
   --route-hs: #84bca5; --route-ls: #bc9b78; --route-ns: #ab7d8b; --route-poch: #978ab9; --route-lawless: #af4f5b;
-  --faction-amarr: #b89a5c; --faction-caldari: #6d93b0; --faction-gallente: #6e9c82; --faction-minmatar: #ac6f5c;
+  --faction-amarr: #bdb39a; --faction-caldari: #6d93b0; --faction-gallente: #6e9c82; --faction-minmatar: #ac6f5c;
 }
 [data-palette="iris"] {
   --pane: #211d32; --cyan: #c4a4ff;
@@ -610,10 +610,19 @@ button.route-jumps[aria-pressed="true"] { background: color-mix(in srgb, var(--a
   --card-symbol-stroke: clamp(1px, calc(1.15 * var(--card-unit)), 2px);
   position: absolute; width: calc(var(--card-width) * var(--card-unit)); height: calc(var(--card-height) * var(--card-unit));
   border-radius: calc(var(--card-corner) * var(--card-unit));
-  background: var(--card-tint), var(--card-wash), var(--card-bg);
+  background: var(--card-wash), var(--card-bg);
   box-shadow: inset 0 0 0 var(--card-outline) var(--card-ink);
   color: var(--text); font-family: var(--map-font); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1;
 }
+.map-card-faction {
+  position: absolute; inset: var(--card-outline); z-index: -1; border-radius: inherit;
+  background: linear-gradient(100deg, transparent 25%, var(--fill)) center / cover; opacity: calc(.45 * var(--card-fade));
+}
+:root[data-faction-fill="image"] .map-card-faction { background-image: var(--picture); opacity: calc(.6 * var(--card-fade)); }
+.map-card-faction[data-faction="amarr"] { --fill: var(--faction-amarr); --picture: url("/factions/amarr.webp"); }
+.map-card-faction[data-faction="caldari"] { --fill: var(--faction-caldari); --picture: url("/factions/caldari.webp"); }
+.map-card-faction[data-faction="gallente"] { --fill: var(--faction-gallente); --picture: url("/factions/gallente.webp"); }
+.map-card-faction[data-faction="minmatar"] { --fill: var(--faction-minmatar); --picture: url("/factions/minmatar.webp"); }
 .map-card::before {
   content: ""; position: absolute; top: calc(max(4, var(--card-corner)) * var(--card-unit)); bottom: calc(max(4, var(--card-corner)) * var(--card-unit));
   left: var(--card-unit); width: calc(3 * var(--card-unit)); border-radius: calc(2 * var(--card-unit)); background: var(--card-status);
