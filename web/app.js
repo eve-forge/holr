@@ -1,13 +1,14 @@
 import { t, locale, pluralIndex, takeInitialSession, inputNumber, massNumberText } from "./i18n.js";
 import { bindCamera, branchKey, branchTarget, cameraBindings, cameraDrag, cameraGestures, cardWidth, cardHeight, chainIndex, chainTracks, isolatedRoots, isolatedChains, k162End, wormholeCode, wormholeMassRange, wormholeLifetime, remainingLifetime, wormholeTypeLabel,
-  dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
+  detachedMembers, hideChains, placementLinks, dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
 
 import { ships } from "./ships.js";
 import { assumedAu, routePilot, shipValues, shipMass, shipSettings, indexHoles, routeWarnings, travelTime,
   routeDuration, routeArrival, routeLegLabels, routeEntrances, waypointIds } from "./travel.js";
 
 const $ = (id) => document.getElementById(id);
-const roleNames = { admin: t("Администратор"), viewer: t("Участник") };
+const roleNames = { admin: t("Администратор"), viewer: t("Участник"), guest: t("Гость") };
+const chainPermissions = { none: t("Нет доступа"), view: t("Просмотр"), edit: t("Редактирование") };
 const shipSizes = { frigate: t("S · малые"), medium: t("M · средние"),
   large: t("L · большие"), heavy: t("H · фрейтеры"), capital: t("XL · капиталы") };
 const shipSizeChoices = { frigate: "S", medium: "M", large: "L", heavy: "H", capital: "XL" };
@@ -87,6 +88,7 @@ const state = {
   routeLists: { common: {}, personal: {} },
   routeOrigin: null, routeTargets: [], routePreview: null, routePin: null,
   layout: null, graph: null, chain: null, chainIndex: null, isolatedRoots: new Map(), isolated: new Map(), pilotsBySystem: new Map(), weather: null, weatherPending: false,
+  hiddenChains: new Set(), placement: [], detached: new Map(),
   kspace: new Map(), kspacePending: false,
   splitOrbits: localStorage.getItem("holr.orbits") === "separate",
   chainLayout: ["down", "up", "right", "left", "manual"].includes(savedLayout) ? savedLayout : "radial",
@@ -95,6 +97,10 @@ const state = {
 const canAdmin = () => state.role === "admin";
 const canEditMap = () => Boolean(state.map) && (canAdmin() || state.role === "viewer");
 const nodeById = (id) => state.map?.nodes.find((entry) => entry.id === id);
+const canEditNode = node => Boolean(node && (canEditMap() || node.editable));
+const canEditLink = link => Boolean(link && (canEditMap() || link.editable));
+const canRemove = id => canEditMap() || nodeById(id)?.removable;
+const hasEdits = () => canEditMap() || state.map?.nodes.some(node => node.editable);
 const linkById = (id) => state.map?.links.find((entry) => entry.id === id);
 const selectedNode = () => state.selection?.type === "node" ? nodeById(state.selection.id) : null;
 const selectedLink = () => state.selection?.type === "link" ? linkById(state.selection.id) : null;
@@ -189,14 +195,11 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
-    t("В настройках карты можно включить удаление пустых веток при схлопывании по массе."),
-    t("Наведите на свой портрет, чтобы настроить корабль для маршрутов и учёта массы проходов."),
-    t("Нажмите на стрелку с названием системы у края карты, чтобы вернуть выбранную систему в центр."),
-    t("Повторное добавление системы переносит камеру к её карточке."),
-    t("Полоса прокрутки больше не меняет ширину строк в левой панели."),
-    t("Пинг RALLY виден две минуты. Из уведомления можно перейти к системе даже на другой карте."),
-    t("Создатель карты может удалить её в настройках."),
-    t("По умолчанию выбран английский язык. Сменить язык можно в верхнем меню."),
+    t("Ветви сохраняют место на карте после разрыва. Счётчик рядом с цепочкой показывает число оторванных систем."),
+    t("В меню системы откройте «Принадлежность», чтобы включить её сразу в несколько цепочек."),
+    t("В доступе к карте назначьте гостя и выберите для каждой цепочки, может ли он её видеть или редактировать."),
+    t("Скрывайте цепочки глазком в списке. Если ваш персонаж окажется в скрытой цепочке, она подсветится."),
+    t("В свободной раскладке нажмите правой кнопкой на закреплённую систему и выберите «Разложить цепочку». Новые ветви будут расти в выбранную сторону."),
   ]) list.append(elem("li", "", note));
   openDialog(t("Что нового") + " · HOLR " + releaseNotes.textContent, { child: list });
 });
@@ -426,6 +429,8 @@ async function switchMap(id) {
   state.selection = null;
   state.layout = null;
   state.chain = null;
+  state.hiddenChains = new Set(chainSetting("hiddenChains"));
+  state.placement = chainSetting("placement");
   state.chainIndex = null;
   state.chainSave = null;
   state.graph = null;
@@ -459,7 +464,7 @@ async function switchMap(id) {
 
 function initialChain(map) {
   const saved = localStorage.getItem("holr.chain." + state.mapId);
-  const pins = map.nodes.filter((node) => node.pinned);
+  const pins = map.nodes.filter((node) => node.pinned && !state.hiddenChains.has(node.id));
   if (saved !== null && state.isolated.has(Number(saved))) return Number(saved);
   if (saved !== null) return pins.find((node) => node.id === Number(saved))?.id ?? null;
   if (pins.length < 2 || (pins.length < 5 && map.nodes.length < 15)) return null;
@@ -524,7 +529,7 @@ function localLayout(move) {
   } catch {
     saved = new Map(state.layout?.positions);
   }
-  const layout = manualLayout(state.map.nodes, state.map.links, state.chain, saved, move, hasMapLabel);
+  const layout = manualLayout(state.map.nodes, state.map.links, state.chain, saved, move, hasMapLabel, state.placement);
   const value = JSON.stringify([...layout.positions]);
   if (value !== raw) {
     try {
@@ -536,25 +541,54 @@ function localLayout(move) {
   return layout;
 }
 
+const chainKey = name => ["holr", name, state.me.user.id, state.mapId].join(".");
+
+function chainSetting(name) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(chainKey(name)));
+    if (Array.isArray(saved)) return saved;
+  } catch {}
+  return [];
+}
+
+function rememberPlacement(reset = false) {
+  state.placement = placementLinks(state.map.nodes, state.map.links, reset ? [] : state.placement);
+  try {
+    const pairs = state.placement.map(({ id, a, b }) => ({ id, a, b }));
+    localStorage.setItem(chainKey("placement"), JSON.stringify(pairs));
+  } catch { notify(t("Не удалось сохранить расположение систем в браузере")); }
+}
+
 function updateGraph(rebuild, move) {
   const { nodes, links } = state.map;
   if (rebuild) {
     if (state.chainLayout === "manual") {
       state.layout = localLayout(move);
     } else if (state.chainLayout === "radial") {
-      state.layout = radialLayout(nodes, links, state.chain, state.splitOrbits, branchDirections(), orbitSpacing.valueAsNumber / 100);
+      state.layout = radialLayout(nodes, state.placement, state.chain, state.splitOrbits, branchDirections(), orbitSpacing.valueAsNumber / 100);
     } else {
-      state.layout = treeLayout(nodes, links, state.chain, state.chainLayout);
+      state.layout = treeLayout(nodes, state.placement, state.chain, state.chainLayout);
     }
+    const hidden = new Set(state.hiddenChains);
+    hidden.delete(state.chain);
+    if (!state.isolated.has(state.chain)) state.layout = hideChains(state.layout, nodes, links, hidden);
     view.motion = null;
     view.scene = null;
     hoveredLink = hoveredCard = null;
   }
   // Keep the full snapshot for routes, link editing and distances to other pins.
-  state.graph = state.chain === null ? state.map : {
+  state.graph = state.chain === null && !state.hiddenChains.size ? state.map : {
     nodes: nodes.filter((node) => state.layout.points.has(node.id)),
     links: links.filter((link) => state.layout.edges.has(link.id)),
   };
+  if (rebuild) {
+    const group = selectedNodes();
+    if (group) {
+      const remaining = state.graph.nodes.filter(node => group.has(node.id)).map(node => node.id);
+      state.selection = selectionForNodes(remaining);
+    } else if (state.selection && !state.layout.points.has(selectedNode()?.id)
+      && !state.layout.edges.has(selectedLink()?.id)) state.selection = null;
+  }
 }
 
 function openChain(id, selection = id === null ? state.selection : { type: "node", id }) {
@@ -593,7 +627,25 @@ async function refresh(initial = false) {
     state.pilotsBySystem = indexPilots(state.map.pilots);
     state.tag = result.tag;
     state.role = result.role;
-    if (previousRole && previousRole !== state.role) {
+    const restricted = state.role === "guest" && previous && (previous.nodes.some(node => {
+      const current = nodeById(node.id);
+      return !current || (node.editable && !current.editable) || (node.removable && !current.removable);
+    }) || previous.links.some(link => !linkById(link.id) || (link.editable && !linkById(link.id).editable)));
+    if (restricted || (previousRole && previousRole !== state.role)) {
+      clearPointer();
+      clearRoutePin();
+      hidePilotPopup();
+      state.passage = null;
+      signatureUndos = [];
+      signatureUndo.remove();
+      for (const node of previous.nodes) {
+        if (!nodeById(node.id)) {
+          const key = rallyKey(state.mapId,node.id);
+          activeRallies.delete(key);
+          $(key)?.remove();
+        }
+      }
+      if (!rallyTargets.childElementCount) rallyAlert.close();
       closeContextMenu();
       if (!$("dialog").querySelector(".account-characters")) $("dialog").close();
     }
@@ -601,7 +653,8 @@ async function refresh(initial = false) {
       previous?.chain_order.join() !== state.map.chain_order.join()) state.chainIndex = null;
     const nodesChanged = !previous
       || previous.nodes.length !== state.map.nodes.length
-      || previous.nodes.some((node, i) => node.id !== state.map.nodes[i].id || node.pinned !== state.map.nodes[i].pinned);
+      || previous.nodes.some((node, i) => node.id !== state.map.nodes[i].id || node.pinned !== state.map.nodes[i].pinned
+        || node.origins.join() !== state.map.nodes[i].origins.join());
     const graphChanged = nodesChanged || previous.links.length !== state.map.links.length
       || previous.links.some((link, i) => {
         const next = state.map.links[i];
@@ -612,6 +665,7 @@ async function refresh(initial = false) {
       state.isolatedRoots = isolatedRoots(state.map.nodes, state.map.links, hiddenCuts());
     }
     state.isolated = isolatedChains(state.isolatedRoots, state.map.pilots);
+    if (graphChanged) rememberPlacement();
     if (initial) state.chain = initialChain(state.map);
     const lostChain = state.chain !== null && !nodeById(state.chain)?.pinned && !state.isolated.has(state.chain);
     if (lostChain) {
@@ -623,16 +677,8 @@ async function refresh(initial = false) {
     const before = graphChanged && !initial && !lostChain ? mapScene() : null;
     if (graphChanged) state.chainIndex = null;
     updateGraph(graphChanged || lostChain);
-    const group = selectedNodes();
-    if (group) {
-      const remaining = state.graph.nodes.filter((node) => group.has(node.id)).map((node) => node.id);
-      state.selection = selectionForNodes(remaining);
-    }
-    if (initial) state.routeOrigin = state.chain ?? state.map.nodes.find(n => n.pinned)?.id ?? state.map.nodes[0]?.id;
-    if (state.selection && !selectedNodes() && !state.layout.points.has(selectedNode()?.id)
-      && !state.layout.edges.has(selectedLink()?.id)) {
-      state.selection = null;
-    }
+    if (graphChanged) state.detached = detachedMembers(state.map.nodes, state.layout.adjacent);
+    if (initial || !nodeById(state.routeOrigin)) state.routeOrigin = state.chain ?? state.map.nodes.find(n => n.pinned)?.id ?? state.map.nodes[0]?.id;
     render();
     if (initial || lostChain) fitView();
     else if (before) reflowGraph(before);
@@ -727,17 +773,18 @@ function render() {
   }
   orbits.hidden = state.chainLayout !== "radial" || state.chain !== null || !(state.layout?.groups.length > 1);
   $("orbit-spacing-control").hidden = state.chainLayout !== "radial";
+  $("repack").hidden = state.chainLayout === "manual" || !state.placement.some(link => link.placementOnly);
   orbits.setAttribute("aria-pressed", String(state.splitOrbits));
   orbits.title = state.splitOrbits ? t("Вернуть компактную раскладку") : t("Разнести орбиты цепочек");
   $("access-button").hidden = !canAdmin();
   $("map-settings-button").hidden = !map || !canAdmin();
-  $("deleted-systems").hidden = $("audit-button").hidden = !canEditMap();
+  $("deleted-systems").hidden = $("audit-button").hidden = $("activity-button").hidden = !canEditMap();
   $("new-system").hidden = !canEditMap();
   $("map-empty").hidden = Boolean(map?.nodes.length);
   $("empty-action").hidden = Boolean(map) && !canEditMap();
   $("empty-action").textContent = map ? t("Добавить систему") : t("Создать карту");
-  $("map-empty").querySelector("h2").textContent = map ? t("Карта пуста") : t("Ваши карты EVE");
-  $("map-empty-text").textContent = map ? t("Добавьте первую систему цепочки.")
+  $("map-empty").querySelector("h2").textContent = state.role === "guest" ? t("Нет доступных цепочек") : map ? t("Карта пуста") : t("Ваши карты EVE");
+  $("map-empty-text").textContent = state.role === "guest" ? t("Попросите администратора открыть доступ к цепочке.") : map ? t("Добавьте первую систему цепочки.")
     : t("Создайте карту или попросите доступ для персонажа ") + state.me.user.name + t(" или его корпорации.");
   $("map-tools").hidden = !map?.nodes.length;
   if ($("map-tools").hidden) $("map-tools").querySelector(":popover-open")?.hidePopover();
@@ -875,7 +922,7 @@ function enableChainSorting(list, track, rows, preview) {
       if (slot !== to) {
         to = slot;
         const order = moved(from, to);
-        order.forEach((id, i) => { rows.get(id).style.order = i; });
+        order.forEach((id, i) => { rows.get(id).parentElement.style.order = i; });
         preview(order, ids[from]);
       }
       row.style.translate = "0 " + Math.max(-height / 2, Math.min(height / 2, delta - (to - from) * height)) + "px";
@@ -948,6 +995,23 @@ function setChainHidden(system, hidden) {
   } else $("toast").hidden = true;
 }
 
+function toggleChainVisibility(id) {
+  const hidden = new Set(state.hiddenChains);
+  if (hidden.has(id)) hidden.delete(id);
+  else hidden.add(id);
+  try {
+    localStorage.setItem(chainKey("hiddenChains"), JSON.stringify([...hidden]));
+  } catch {
+    notify(t("Не удалось сохранить видимость цепочки в браузере"));
+    return;
+  }
+  state.hiddenChains = hidden;
+  if (hidden.has(id) && state.chain === id) return openChain(null, null);
+  updateGraph(true);
+  render();
+  if (view.fitted) fitView();
+}
+
 function chainButton(system) {
   const active = state.chain === system.id;
   const row = button("", "list-button" + (active ? " active" : ""), () => openChain(system.id));
@@ -985,7 +1049,7 @@ function renderIsolated() {
     row.dataset.isolated = id;
     const online = pilots.filter(p => pilotStatus(p) === "online").length;
     const counts = pilotCounts(online, pilots.length - online, t("по последней позиции"));
-    row.title = system.name + t(" · Разрыв ") + dateTime.format(system.last_cut_at * 1000)
+    row.title = [system.name, ...system.origins.map(systemName)].join(" ← ") + t(" · Разрыв ") + dateTime.format(system.last_cut_at * 1000)
       + "\n" + pilots.map(p => p.name + " · " + systemName(p.system_id) + " · " + pilotStatuses[pilotStatus(p)]).join("\n");
     row.append(counts);
     const hide = button("×", "route-remove", () => setChainHidden(system, true));
@@ -1030,10 +1094,17 @@ function renderList() {
   layer.setAttribute("aria-hidden", "true");
   track.append(layer);
   list.append(track);
+  const mine = new Map();
+  for (const pilot of myCharacters()) {
+    for (const root of nodeById(pilot.system_id)?.origins ?? []) {
+      if (state.hiddenChains.has(root) && !mine.has(root)) mine.set(root, pilot);
+    }
+  }
   for (const id of index.order.keys()) {
     const system = systems.get(id);
     const row = chainButton(system);
     row.title = t("Открыть цепочку ") + system.name + (system.label ? " · " + system.label : "");
+    if (state.role === "guest") row.title += " · " + (system.editable ? chainPermissions.edit : chainPermissions.view);
     if (canAdmin() && systems.size > 1) {
       row.title += t("\nПеретащите строку или нажмите Alt + ↑/↓");
       row.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
@@ -1050,6 +1121,13 @@ function renderList() {
     const ordinal = elem("span", "ordinal truncate", systemLabel(system));
     ordinal.style.color = statusColors[system.status] || "";
     row.prepend(ordinal);
+    const detached = state.detached.get(id);
+    if (detached) {
+      const count = elem("span", "detached-count", String(detached.length));
+      count.prepend(pathIcon("M10 6l2-2a5.6 5.6 0 0 1 8 8l-2 2 M14 18l-2 2a5.6 5.6 0 0 1-8-8l2-2 M3 3l18 18"));
+      count.title = t("Оторванные системы") + " · " + detached.map(systemName).join(", ");
+      row.querySelector(".chain-name").append(count);
+    }
     const online = onlineCount(system.id);
     if (online) {
       const counts = pilotCounts(online);
@@ -1060,7 +1138,20 @@ function renderList() {
       counts.addEventListener("pointerleave", deferPilotPopupHide);
       row.append(counts);
     }
-    track.append(row);
+    const hidden = state.hiddenChains.has(id);
+    const pilot = mine.get(id);
+    const entry = elem("div", "chain-entry");
+    entry.classList.toggle("concealed", hidden);
+    entry.classList.toggle("occupied", Boolean(pilot));
+    const eye = systemTool((hidden ? t("Показать цепочку ") : t("Скрыть цепочку ")) + system.name,
+      "M2 12Q12 -3 22 12Q12 27 2 12Z M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12" + (hidden ? " M3 3L21 21" : ""),
+      () => toggleChainVisibility(id));
+    if (pilot) {
+      row.title += "\n" + pilot.name + " · " + systemName(pilot.system_id);
+      row.addEventListener("click", () => focusSystem(pilot.system_id, true));
+    }
+    entry.append(row, eye);
+    track.append(entry);
     rows.set(id, row);
     if (current === String(system.id)) row.focus({ preventScroll: true });
   }
@@ -2123,7 +2214,7 @@ function renderInspector() {
   const link = selectedLink();
   // Live map refreshes must not interrupt typing in the selected passage.
   const editing = body.querySelector(".passage-correction");
-  if (editing && canEditMap() && !state.inspectorCollapsed && link && link.kind !== "gate"
+  if (editing && canEditLink(link) && !state.inspectorCollapsed && link && link.kind !== "gate"
     && body.dataset.selection === state.mapId + "/link/" + link.id) return;
   const signatureFocus = document.activeElement?.closest(".system-signatures") && document.activeElement.id;
   heading.replaceChildren();
@@ -2174,7 +2265,7 @@ function renderInspector() {
   else if (group) {
     heading.append(elem("h2", "", countText(group.size, [t("система"), t("системы"), t("систем")])),
       elem("p", "source", state.map.nodes.filter((item) => group.has(item.id)).map((item) => item.name).join(", ")));
-    if (canEditMap()) {
+    if ([...group].every(canRemove)) {
       const actions = elem("div", "selection-actions");
       actions.append(button(t("Удалить выделенные"), "button danger small", () => runAction(() => deleteSystems([...group]))));
       heading.append(actions);
@@ -2361,6 +2452,7 @@ function applySignatureScan(data, explicit) {
     if (scan && state.map) notify(selectSystemHint);
     return false;
   }
+  if (!canEditNode(node)) return false;
   if (!scan) {
     if (explicit || /\b[A-Za-z]{3}-\d{3}\b/.test(text)) {
       notify(invalidScanHint);
@@ -2454,8 +2546,11 @@ function openSignatureTypes(node, entry, anchor) {
 function signatureSection(node) {
   const { box, content } = foldableSection("signatures", t("Сигнатуры"));
   box.classList.add("system-signatures");
-  signatureControls(box, content);
-  bindSignatureDrop(content);
+  const editable = canEditNode(node);
+  if (editable) {
+    signatureControls(box, content);
+    bindSignatureDrop(content);
+  }
   const ids = (node.signatures || []).map(entry => entry.id);
   // Keep the selection by ID across live refreshes. New rows must never join it automatically.
   signatureSelection = {
@@ -2478,7 +2573,7 @@ function signatureSection(node) {
   remove.title = t("Удалить выбранные сигнатуры (Delete)");
   const head = table.createTHead().insertRow();
   head.append(elem("th", "", "ID"), elem("th", "", t("Тип")), elem("th", "", t("Добавлено")));
-  box.querySelector(".signature-lazy").before(remove);
+  if (editable) box.querySelector(".signature-lazy").before(remove);
   const list = table.createTBody();
   for (const entry of node.signatures) {
     const row = list.insertRow();
@@ -2496,7 +2591,7 @@ function signatureSection(node) {
     type.title = t("Изменить тип · ") + (entry.kind === "wormhole" ? t("Червоточина") : label);
     type.setAttribute("aria-label", entry.id + " · " + type.title);
     type.setAttribute("aria-haspopup", "menu");
-    row.insertCell().append(type);
+    row.insertCell().append(editable ? type : label);
     const date = new Date(entry.added_at * 1000);
     const time = elem("time");
     time.dateTime = date.toISOString();
@@ -2510,6 +2605,10 @@ function signatureSection(node) {
       popup.replaceChildren(times);
     });
     added.append(time);
+  }
+  if (!editable) {
+    content.append(table);
+    return box;
   }
   function drawSelection() {
     const { selected } = signatureSelection;
@@ -2665,7 +2764,7 @@ function renderSystem(node, heading, body) {
   name.title = node.name;
   title.append(classTag, name, systemTool(t("Копировать название системы"),
     "M8 8h13v13H8z M16 5V3H3v13h2", () => copySystemName(node)));
-  if (canEditMap()) title.append(systemTool(t("Настройки системы"),
+  if (canEditNode(node)) title.append(systemTool(t("Настройки системы"),
     "M14 4H4v16h16V10 M10 14l1-4 8-8 3 3-8 8z", () => nodeDialog(node)));
   if (node.pinned && node.id !== state.chain) title.append(systemTool(t("Открыть цепочку"),
     "M9 15l6-6 M10 6l2-2a5.6 5.6 0 0 1 8 8l-2 2 M14 18l-2 2a5.6 5.6 0 0 1-8-8l2-2", () => openChain(node.id)));
@@ -2688,6 +2787,9 @@ function renderSystem(node, heading, body) {
     info.append(elem("dt", "", label), value);
   }
   const location = systemLocations.get(node.id);
+  if (node.origins.some(id => id !== node.id)) {
+    detail(t("Принадлежность"), node.origins.map(id => nodeById(id)?.label || systemName(id)).join(" · "));
+  }
   if (location) detail(t("Созвездие / регион"), location.constellation + " / " + location.region);
   const statics = systemStatics(node);
   if (statics.length) {
@@ -2709,7 +2811,7 @@ function renderSystem(node, heading, body) {
   const pilots = state.pilotsBySystem.get(node.id);
   if (pilots) renderLocal(pilots, body);
 
-  body.append(signatureSection(node));
+  if (canEditNode(node) || node.signatures?.length) body.append(signatureSection(node));
   updateSignatureTimes();
   const source = elem("span", "source", "zKillboard");
   const { box: kills, content, toggle } = foldableSection("kills", t("Киллы за 24 часа"), source);
@@ -2878,7 +2980,7 @@ function renderLink(link, heading, body) {
   };
   endpoints.append(endpointButton(link.a, a), separation, endpointButton(link.b, b));
   title.append(endpoints);
-  if (canEditMap()) {
+  if (canEditLink(link)) {
     const edit = button("✎", "icon-button", (event) => linkDialog(link, null, { anchor: event.currentTarget }));
     edit.title = t("Настройки связи");
     edit.setAttribute("aria-label", edit.title);
@@ -2912,8 +3014,8 @@ function renderLink(link, heading, body) {
     meta.append(fact);
   }
   if (meta.childElementCount) heading.append(meta);
-  if (gate || (!canEditMap() && !link.count)) return;
-  const add = canEditMap() ? button("+", "icon-button", () => passageDialog(link)) : null;
+  if (gate || (!canEditLink(link) && !link.count)) return;
+  const add = canEditLink(link) ? button("+", "icon-button", () => passageDialog(link)) : null;
   if (add) {
     add.title = t("Записать проход");
     add.setAttribute("aria-label", add.title);
@@ -2950,11 +3052,11 @@ function passageRows(link, data, a, b, reload) {
     ship.title = passage.ship;
     const estimated = passage.estimated;
     const text = passageMassText(passage.mass_t, estimated);
-    const mass = canEditMap()
+    const mass = canEditLink(link)
       ? button(text, "link-passage-mass", () => editPassageMass(link, passage, mass, reload))
       : elem("span", "link-passage-mass", text);
     mass.title = formatTonnes(passage.mass_t) + (estimated ? t(" · Оценка ESI") : "");
-    if (canEditMap()) {
+    if (canEditLink(link)) {
       mass.title += t(" · Уточнить массу прохода");
       mass.setAttribute("aria-label", t("Уточнить массу прохода ") + passage.character_name + " · " + text);
     }
@@ -3137,6 +3239,17 @@ function loadSelectionData() {
   }
 }
 
+function dialogHeading(dialog, title) {
+  const header = elem("div", "dialog-heading");
+  const heading = elem("h2", "", title);
+  heading.id = dialog.id + "-heading";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const close = button("×", "icon-button", () => dialog.close());
+  close.setAttribute("aria-label", t("Закрыть"));
+  header.append(heading, close);
+  return header;
+}
+
 function openDialog(title, { child, floating = false } = {}) {
   closeContextMenu();
   const dialog = $("dialog");
@@ -3144,13 +3257,7 @@ function openDialog(title, { child, floating = false } = {}) {
   dialog.classList.toggle("floating", floating);
   resetDialogPosition(dialog);
   const content = $("dialog-body");
-  const header = elem("div", "dialog-heading");
-  const heading = elem("h2", "", title);
-  heading.id = "dialog-heading";
-  dialog.setAttribute("aria-labelledby", heading.id);
-  const close = button("×", "icon-button", () => dialog.close());
-  close.setAttribute("aria-label", t("Закрыть"));
-  header.append(heading, close);
+  const header = dialogHeading(dialog, title);
   content.replaceChildren(header);
   if (child) content.append(child);
   if (floating) {
@@ -3254,7 +3361,7 @@ async function undoDeletion() {
 
 async function deleteSystems(ids) {
   const map = state.mapId;
-  if (!ids.length || !canEditMap() || pendingDeletions.has(map)) return;
+  if (!ids.length || !ids.every(canRemove) || pendingDeletions.has(map)) return;
   const path = mapUrl("/node-deletions");
   pendingDeletions.add(map);
   try {
@@ -3265,7 +3372,7 @@ async function deleteSystems(ids) {
       await refreshAfterEdit();
     }
     const skipped = body.locked ? t(" · закреплённые пропущены (") + number.format(body.locked) + ")" : "";
-    notify(deletionMessage(body.count, t("Удалена"), t("Удалено")) + skipped, () => restoreDeletion(path, map, body.id));
+    notify(deletionMessage(body.count, t("Удалена"), t("Удалено")) + skipped, canEditMap() ? () => restoreDeletion(path, map, body.id) : undefined);
   } finally {
     pendingDeletions.delete(map);
   }
@@ -3281,6 +3388,7 @@ const eventNames = {
   "link.remove": t("Разорвана связь"), "passage.add": t("Проход"), "passage.edit": t("Уточнена масса"),
   "tracking.add": t("Начато отслеживание"), "tracking.remove": t("Остановлено отслеживание"),
   "access.grant": t("Выдан доступ"), "access.role": t("Изменена роль"), "access.revoke": t("Отозван доступ"),
+  "access.chain": t("Изменён доступ к цепочке"),
   "access.restrict": t("Включено обязательное отслеживание"), "access.relax": t("Снято обязательное отслеживание"),
   "map.archive_on": t("Включено автоудаление пустых веток"), "map.archive_off": t("Выключено автоудаление пустых веток"),
 };
@@ -3291,7 +3399,7 @@ const detailLabels = {
   lifetime: t("Время"), mass_state: t("Масса"), k162: "K162", save_mass: "Save Mass", limit: t("За проход"), total: t("Общая масса"),
 };
 function describeEvent(event) {
-  const values = { status: systemStatuses, lifetime: lifetimes, mass_state: massBadges, role: roleNames,
+  const values = { status: systemStatuses, lifetime: lifetimes, mass_state: massBadges, role: roleNames, permission: chainPermissions,
     kind: shipSizeChoices, entity: { corporation: t("Корпорация"), character: t("Персонаж") },
     source: { manual: t("Вручную"), esi: "ESI" } };
   const details = [];
@@ -3507,7 +3615,10 @@ function deletionsDialog() {
 }
 
 function revealSystem(id) {
-  if (state.chain !== null && !state.layout.points.has(id)) openChain(null, { type: "node", id });
+  if (!state.layout.points.has(id)) {
+    const roots = nodeById(id)?.origins ?? [];
+    openChain(roots.length && roots.every(root => state.hiddenChains.has(root)) ? roots[0] : null, { type: "node", id });
+  }
   focusSystem(id, true);
 }
 
@@ -4155,6 +4266,12 @@ function accessDialog() {
   const path = mapUrl("/members");
   const directory = mapUrl("/directory");
   const corporations = mapUrl("/corporations/");
+  const chainPath = mapUrl("/chain-access");
+  let pendingGuest = null;
+  const pins = () => {
+    const order = new Map(state.map.chain_order.map((id,i) => [id,i]));
+    return state.map.nodes.filter(n => n.pinned).sort((a,b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+  };
   const panel = elem("section", "access-list");
   const search = input("", { type: "search", placeholder: t("Полное имя персонажа, корпорации или ID"), maxLength: 100, autocomplete: "off" });
   search.setAttribute("aria-label", t("Найти персонажа или корпорацию EVE"));
@@ -4164,7 +4281,20 @@ function accessDialog() {
   const scroll = elem("div", "access-scroll");
   scroll.append(results, list);
   panel.append(search, scroll);
-  box.append(panel);
+  const settings = elem("dialog");
+  settings.id = "guest-settings";
+  const details = elem("div", "chain-grants");
+  const error = elem("div", "form-error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  settings.append(dialogHeading(settings, ""), details, error);
+  box.append(panel, settings);
+  $("dialog").addEventListener("close", () => settings.close(), { once: true });
+  settings.addEventListener("close", () => {
+    if (active() && !settings.open) {
+      list.querySelector('[data-key="' + settings.dataset.key + '"] .chain-permissions')?.focus({ preventScroll: true });
+    }
+  });
   const key = item => item.kind + ":" + item.id;
   const active = () => panel.isConnected && $("dialog").open && canAdmin();
   let granted = new Map(), timer, lookup, revision = 0, last;
@@ -4187,6 +4317,60 @@ function accessDialog() {
     if (corp) line.append(elem("small", "", t("Корпорация")));
     return line;
   }
+  function chainButton(item) {
+    const roots = pins();
+    const count = roots.filter(root => item.chains?.[root.id]).length;
+    const toggle = button((count ? count + "/" + roots.length + " " : "") + "⚙", "button small chain-permissions", () => chainSettings(item));
+    toggle.title = t("Доступ к цепочкам") + " · " + item.name;
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.setAttribute("aria-haspopup", "dialog");
+    return toggle;
+  }
+  function chainSettings(item) {
+    if (item?.role !== "guest") return settings.close();
+    const roots = pins();
+    const focus = document.activeElement?.dataset.grant;
+    const top = settings.open ? details.scrollTop : 0;
+    settings.dataset.key = key(item);
+    settings.querySelector("h2").textContent = t("Доступ к цепочкам") + " · " + item.name;
+    error.hidden = true;
+    details.replaceChildren();
+    if (!roots.length) details.append(elem("small", "", t("Закрепите систему в её меню.")));
+    for (const root of roots) {
+      const row = elem("div", "grant-row");
+      const label = root.label || root.name;
+      const name = elem("span", "truncate", label);
+      name.title = root.name;
+      const group = elem("div", "grant-buttons");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", label);
+      const selected = item.chains?.[root.id] ?? "none";
+      for (const [permission, text] of Object.entries(chainPermissions)) {
+        const choice = button(text, "", async () => {
+          if (selected === permission || group.getAttribute("aria-busy") === "true") return;
+          error.hidden = true;
+          group.setAttribute("aria-busy", "true");
+          try {
+            await api(chainPath, { method: "PUT", body: { id: item.id, kind: item.kind, origin: root.id, permission } });
+            if (active()) await load();
+          } catch (e) {
+            if (settings.open && settings.dataset.key === key(item)) {
+              error.textContent = e.message;
+              error.hidden = false;
+            } else notify(e.message);
+          } finally { group.removeAttribute("aria-busy"); }
+        });
+        choice.setAttribute("aria-pressed", String(selected === permission));
+        choice.dataset.grant = root.id + "-" + permission;
+        group.append(choice);
+      }
+      row.append(name,group);
+      details.append(row);
+    }
+    if (!settings.open) settings.showModal();
+    details.scrollTop = top;
+    if (focus) details.querySelector('[data-grant="' + focus + '"]')?.focus({ preventScroll: true });
+  }
   function accessRow(item, adding) {
     const line = person(item);
     line.dataset.key = key(item);
@@ -4195,11 +4379,12 @@ function accessDialog() {
       line.append(elem("small", "", item.creator ? t("Создатель") : roleNames[item.role]));
       return line;
     }
-    const role = choose({ viewer: roleNames.viewer, admin: roleNames.admin }, item.role || "viewer");
+    const role = choose({ guest: roleNames.guest, viewer: roleNames.viewer, admin: roleNames.admin }, item.role || "guest");
     role.className = "member-role";
     role.setAttribute("aria-label", t("Роль для ") + item.name);
     const save = async () => {
       await api(path, { method: "PUT", body: { id: item.id, kind: item.kind, role: role.value } });
+      if (role.value === "guest" && !settings.open) pendingGuest = key(item);
       if (adding && active()) {
         search.value = "";
         resetSearch();
@@ -4222,6 +4407,7 @@ function accessDialog() {
       }
     });
     if (!adding) role.addEventListener("change", () => change(save));
+    if (item.role === "guest" && !adding) line.append(chainButton(item));
     line.append(role, control);
     return line;
   }
@@ -4230,11 +4416,15 @@ function accessDialog() {
     try {
       const { body } = await api(path);
       if (!active() || current !== revision) return;
-      const signature = JSON.stringify(body);
-      if (signature === last) return;
+      const signature = JSON.stringify([body, pins().map(node => [node.id,node.label])]);
+      if (signature === last && !pendingGuest) return;
       last = signature;
       granted = new Map(body.map(item => [key(item), item]));
       list.replaceChildren(...body.map(item => accessRow(item, false)));
+      if (settings.open || pendingGuest) {
+        chainSettings(granted.get(settings.open ? settings.dataset.key : pendingGuest));
+        pendingGuest = null;
+      }
       if (body.some(item => item.kind === "corporation")) {
         list.append(elem("small", "", t("Личная роль приоритетнее. После её удаления действует доступ корпорации.")));
       }
@@ -4243,6 +4433,8 @@ function accessDialog() {
     } catch (error) {
       if (active() && current === revision) {
         last = null;
+        settings.close();
+        pendingGuest = null;
         list.replaceChildren(elem("p", "form-error", error.message));
       }
     }
@@ -5684,7 +5876,7 @@ function draw() {
     view.scene.ports = connectionPorts(view.scene, map.links);
     view.scene.portLinks = map.links;
   }
-  const portsEditable = canEditMap();
+  const portsEditable = hasEdits();
   const drag = portsEditable && pointer?.source && pointer.moved ? pointer : null;
   const from = drag && portLocation(drag.source);
   const cursor = from && graphPoint(drag.current);
@@ -6130,14 +6322,14 @@ function updateMapCard(card, node) {
   const tag = systemLabel(node);
   const intel = state.kspace.get(node.id);
   const rally = hasRally(node.id);
-  const inputs = [node, state.statics, systemWeather(node), online, killCount, canEditMap(), tag, intel, state.me.characters, rally];
+  const inputs = [node, state.statics, systemWeather(node), online, killCount, canEditNode(node), tag, intel, state.me.characters, rally];
   if (inputs.every((value, index) => value === card.inputs?.[index])) return;
   card.inputs = inputs;
   const effect = inputs[2];
   const statusInk = statusColors[node.status];
   card.tag.textContent = tag;
   card.tag.hidden = !tag;
-  card.tooltip = [node.name, node.label, canEditMap() && t("Двойной клик — настройки системы")].filter(Boolean).join(" · ");
+  card.tooltip = [node.name, node.label, canEditNode(node) && t("Двойной клик — настройки системы")].filter(Boolean).join(" · ");
   card.killCount = killCount;
   card.kills.hidden = !killCount;
   card.kills.textContent = killCount ? String(killCount) : "";
@@ -6299,7 +6491,7 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
     else card.element.removeAttribute("data-selected");
     const activePort = target?.id === node.id ? target.key : source?.id === node.id ? source.key : null;
     const showFree = activePort !== null || hoveredCard === node.id;
-    renderCardPorts(card, view.scene.ports.get(node.id), point, portsEditable, showFree, activePort);
+    renderCardPorts(card, view.scene.ports.get(node.id), point, portsEditable && canEditNode(node), showFree, activePort);
   }
   for (const [id, card] of mapCards) {
     if (visible.has(id)) continue;
@@ -6595,7 +6787,7 @@ function nearestPort(point, id, includeK162Radius = false) {
 }
 
 function hitPort(point) {
-  if (!view.scene?.ports || !canEditMap()) return null;
+  if (!view.scene?.ports || !hasEdits()) return null;
   let hit = null;
   let tolerance = Math.min(cardHeight / 3, 10 / view.scale);
   const searchPadding = tolerance + maxK162Diameter / (2 * view.scale);
@@ -6606,6 +6798,7 @@ function hitPort(point) {
     // At low zoom keep a draggable centre, even beside a large K162 marker.
     if (state.chainLayout === "manual" && Math.abs(center.x - point.x) < cardWidth * scale / 3
       && Math.abs(center.y - point.y) < cardHeight * scale / 4) continue;
+    if (!canEditNode(nodeById(id))) continue;
     const port = nearestPort(point, id, true);
     if (port.distance > tolerance) continue;
     tolerance = port.distance;
@@ -6617,7 +6810,7 @@ function hitPort(point) {
 function connectionTarget(point, sourceId) {
   const id = hitNode(point);
   if (id === sourceId) return null;
-  if (id !== null) return nearestPort(point, id);
+  if (id !== null) return canEditNode(nodeById(id)) ? nearestPort(point, id) : null;
   const port = hitPort(point);
   return port?.id !== sourceId ? port : null;
 }
@@ -6831,7 +7024,7 @@ function openSubmenu(label, trigger, choices, focus = false) {
     const x = right ? menuRect.right - 1 : left ? menuRect.left - submenu.offsetWidth + 1 : menuRect.left;
     placeContextMenu(submenu, x, right || left ? trigger.getBoundingClientRect().top : menuRect.top);
   }
-  if (focus) (submenu.querySelector('[aria-checked="true"]') || submenu.querySelector('button:not([hidden]):enabled'))?.focus();
+  if (focus) (submenu.querySelector('[aria-checked="true"]:enabled') || submenu.querySelector('button:not([hidden]):enabled'))?.focus();
 }
 
 function statusChoices(node) {
@@ -6842,6 +7035,40 @@ function statusChoices(node) {
     }, status === "none" ? "⊘" : "ϟ", statusColors[status]);
     option.setAttribute("role", "menuitemradio");
     option.setAttribute("aria-checked", String(status === current));
+    return option;
+  });
+}
+
+function chainTreeChoices(id) {
+  const current = state.layout.positions.get(id)?.tree?.direction ?? null;
+  return [
+    ["down", "↓", t("Дерево вниз")], ["up", "↑", t("Дерево вверх")],
+    ["right", "→", t("Дерево вправо")], ["left", "←", t("Дерево влево")],
+    [null, "✥", t("Вручную")],
+  ].map(([tree, icon, label]) => {
+    const option = contextAction(label, () => {
+      if (state.chainLayout !== "manual" || !nodeById(id)?.pinned) return;
+      const before = mapScene();
+      updateGraph(true, { id, tree });
+      reflowGraph(before, before.points.has(id) ? id : null);
+      queueDraw();
+    }, icon);
+    option.setAttribute("role", "menuitemradio");
+    option.setAttribute("aria-checked", String(current === tree));
+    return option;
+  });
+}
+
+function originChoices(node) {
+  return state.map.nodes.filter(n => n.pinned).map(pin => {
+    const checked = node.origins.includes(pin.id);
+    const option = contextAction(pin.label || pin.name, () => {
+      const origins = checked ? node.origins.filter(id => id !== pin.id) : [...node.origins, pin.id];
+      runAction(() => updateSystem(node, { origins }));
+    }, "⚑", statusColors[pin.status]);
+    option.setAttribute("role", "menuitemcheckbox");
+    option.setAttribute("aria-checked", String(checked));
+    option.disabled = pin.id === node.id || (checked && node.origins.length === 1);
     return option;
   });
 }
@@ -6918,7 +7145,7 @@ function waypointChoices(node, entrances = null) {
 
 function buildSystemContextMenu(menu, node) {
   menu.setAttribute("aria-label", t("Действия на карте"));
-  const editable = canEditMap();
+  const editable = canEditNode(node);
   const title = elem("div", "context-title", node.name);
   title.append(elem("small", "", systemDetail(node)));
   const header = elem("div", "context-header");
@@ -6933,20 +7160,33 @@ function buildSystemContextMenu(menu, node) {
         () => runAction(() => toggleRally(node.id)), "◎", "var(--cyan)"));
   }
   if (canAdmin()) {
-    menu.append(elem("hr", "context-divider"),
-      contextAction(node.pinned ? t("Открепить") : t("Закрепить"), () => runAction(() => updateSystem(node, { pinned: !node.pinned }, true)), node.pinned ? "🔓︎" : "🔒︎"));
+    menu.append(elem("hr", "context-divider"));
+    if (!node.pinned && node.origins.length) {
+      menu.append(submenuItem(t("Закрепить"), "🔒︎", () => [
+        contextAction(t("Добавить цепочку"), () => runAction(() => updateSystem(node, { pinned: true }, true)), "+"),
+        contextAction(t("Отделить ветку"), () => runAction(() => updateSystem(node, { pinned: true, split_branch: true }, true)), "⑂"),
+      ]));
+    } else {
+      menu.append(contextAction(node.pinned ? t("Открепить") : t("Закрепить"), () => runAction(() => updateSystem(node, { pinned: !node.pinned }, true)), node.pinned ? "🔓︎" : "🔒︎"));
+    }
+    if (state.map.nodes.some(n => n.pinned && n.id !== node.id)) {
+      menu.append(submenuItem(t("Принадлежность"), "⚑", () => originChoices(node)));
+    }
   }
   const kspace = node.id >= 30000000 && node.id < 31000000;
   if (kspace || (!state.me.demo && myCharacters().some(c => pilotStatus(c) === "online"))) {
     const label = kspace ? t("Задать маршрут в EVE") : t("Задать назначение");
     menu.append(submenuItem(label, "⚑", () => waypointChoices(node), "var(--cyan)"));
   }
+  if (node.pinned && state.chainLayout === "manual") {
+    menu.append(submenuItem(t("Разложить цепочку"), "⑂", () => chainTreeChoices(node.id)));
+  }
   menu.append(contextAction(t("Центрировать на карте"), () => focusSystem(node.id), "⊙"));
   const p = state.layout.points.get(node.id);
   if (!state.layout.tree && p?.depth && branchDirections().has(branchKey(p.root, p.parent, node.id))) {
     menu.append(contextAction(t("Сбросить направление ветви"), () => setBranchDirection(node.id, null), "↺"));
   }
-  if (editable && !node.pinned) {
+  if (editable && !node.pinned && canRemove(node.id)) {
     menu.append(contextAction(t("Удалить систему"), () => runAction(() => deleteSystems([node.id])), "×", "var(--red)"));
   }
   return status;
@@ -6959,7 +7199,7 @@ function openContextMenu(hit, clientX, clientY, anchor = canvas) {
   closeContextMenu();
   select(hit.type, hit.id);
   if (link) {
-    if (canEditMap()) linkDialog(link, null, { x: clientX, y: clientY, anchor });
+    if (canEditLink(link)) linkDialog(link, null, { x: clientX, y: clientY, anchor });
     return;
   }
   const menu = $("context-menu");
@@ -6972,7 +7212,7 @@ function openContextMenu(hit, clientX, clientY, anchor = canvas) {
 
 function handleContextMenuKey(event) {
   const submenu = event.currentTarget.id === "context-submenu";
-  const items = [...event.currentTarget.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')].filter((item) => !item.hidden && !item.disabled);
+  const items = [...event.currentTarget.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]')].filter((item) => !item.hidden && !item.disabled);
   const current = items.indexOf(document.activeElement);
   if (submenu && (event.key === "ArrowLeft" || event.key === "Escape")) {
     event.preventDefault();
@@ -7198,23 +7438,23 @@ canvas.addEventListener("contextmenu", (event) => {
   openContextMenu(hit, event.clientX, event.clientY);
 });
 canvas.addEventListener("dblclick", (event) => {
-  if (event.button !== 0 || $("dialog").open || !canEditMap() || event.altKey || event.shiftKey) return;
+  if (event.button !== 0 || $("dialog").open || !hasEdits() || event.altKey || event.shiftKey) return;
   const hit = hitTest(screenPoint(event));
-  if (!hit && (!state.map.nodes.length || doubleClickTarget?.type === "background")) {
+  if (canEditMap() && !hit && (!state.map.nodes.length || doubleClickTarget?.type === "background")) {
     nodeDialog();
     return;
   }
   if (hit?.type === "node") {
     const node = nodeById(hit.id);
-    if (node) {
+    if (canEditNode(node)) {
       hidePilotPopup();
       nodeDialog(node);
     }
     return;
   }
-  if (!canEditMap() || doubleClickTarget?.type !== "link") return;
+  if (doubleClickTarget?.type !== "link") return;
   const link = linkById(doubleClickTarget.id);
-  if (link) linkDialog(link, null, { x: event.clientX, y: event.clientY, anchor: canvas });
+  if (canEditLink(link)) linkDialog(link, null, { x: event.clientX, y: event.clientY, anchor: canvas });
 });
 canvas.addEventListener("keydown", (event) => {
   if (event.defaultPrevented) return;
@@ -7244,7 +7484,7 @@ canvas.addEventListener("keydown", (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.defaultPrevented || pointer || document.querySelector("dialog[open]") || !canEditMap() ||
+  if (event.defaultPrevented || pointer || document.querySelector("dialog[open]") || !hasEdits() ||
       !$("workspace").clientHeight) return;
   const target = event.target;
   if (!(target instanceof Element) || editingField(target)) return;
@@ -7264,7 +7504,7 @@ document.addEventListener("keydown", (event) => {
     if (target.closest(".system-signatures")) return;
     event.preventDefault();
     closeContextMenu();
-    if (!event.repeat) runAction(undoDeletion);
+    if (!event.repeat && canEditMap()) runAction(undoDeletion);
     return;
   }
   if (event.key !== "Delete" || event.repeat || target.closest(".system-signatures") || !target.closest(".map-workspace, #system-list, #inspector")) return;
@@ -7327,7 +7567,7 @@ canvas.addEventListener("pointerdown", (event) => {
   hidePilotPopup();
   const screen = screenPoint(event);
   const right = event.button === 2;
-  const selecting = !right && event.shiftKey && canEditMap();
+  const selecting = !right && event.shiftKey && hasEdits();
   const branch = right || event.altKey || selecting ? null : branchHandle(screen, event.ctrlKey);
   const source = right || event.altKey || selecting || branch || edgeLabelAt(screen) ? null : hitPort(graphPoint(screen));
   const hit = state.chainLayout === "manual" && !right && !event.altKey && !selecting && !source && !view.motion
@@ -7394,7 +7634,7 @@ canvas.addEventListener("pointermove", (event) => {
   if (!pointer) {
     const hit = hitTest(screen);
     const port = hitPort(graphPoint(screen));
-    const hover = canEditMap() && (hit?.type === "node" ? hit.id : port?.id) || null;
+    const hover = hasEdits() && (hit?.type === "node" ? hit.id : port?.id) || null;
     const linkHover = hit?.type === "link" ? hit.id : null;
     if (hover !== hoveredCard || linkHover !== hoveredLink) {
       hoveredCard = hover;
@@ -7481,7 +7721,7 @@ canvas.addEventListener("pointerup", (event) => {
     }
   } else if (selecting && moved) {
     setSelection(selectionForNodes(nodesInRectangle(selectionRectangle(start, screen))));
-  } else if (source && moved && canEditMap() && portLocation(source)) {
+  } else if (source && moved && canEditNode(nodeById(source.id)) && portLocation(source)) {
     if (screen.x < 0 || screen.y < 0 || screen.x > view.width || screen.y > view.height) return;
     const point = graphPoint(screen);
     const target = connectionTarget(point, source.id);
@@ -7500,7 +7740,7 @@ canvas.addEventListener("pointerup", (event) => {
       const opening = panel.hidden;
       select(hit.type, hit.id);
       // Only delay the overlay if it would intercept the second click.
-      const editable = canEditMap();
+      const editable = hit.type === "node" ? canEditNode(nodeById(hit.id)) : canEditLink(linkById(hit.id));
       if (opening && !panel.hidden && editable && !selecting && screen.x >= panel.offsetLeft
           && screen.y <= panel.offsetTop + panel.offsetHeight) {
         panel.classList.add("pending-click");
@@ -7531,6 +7771,12 @@ for (const type of ["pointercancel", "lostpointercapture"]) canvas.addEventListe
 
 $("new-map").addEventListener("click", createMapDialog);
 $("all-chains").addEventListener("click", () => openChain(null));
+$("repack").addEventListener("click", () => {
+  rememberPlacement(true);
+  updateGraph(true);
+  render();
+  fitView();
+});
 let radialYaw = 0;
 for (const button of $("chain-layout").querySelectorAll("[data-layout]")) {
   button.addEventListener("click", () => {

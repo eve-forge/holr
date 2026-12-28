@@ -14,6 +14,45 @@ use axum::{
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+// SQLite cannot widen a CHECK constraint in place. Reuse the canonical
+// definitions for the three grant tables and recreate dependent views atomically.
+pub fn install_schema(db: &mut Connection) -> rusqlite::Result<()> {
+    let (settings, schema) = include_str!("schema.sql")
+        .split_once("-- Transactional schema")
+        .unwrap();
+    db.execute_batch(settings)?;
+    let tx = db.transaction()?;
+    let legacy: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
+        AND name='members' AND instr(sql,'''guest''')=0)",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut renamed = Vec::new();
+    if legacy {
+        tx.execute_batch(
+            "DROP VIEW IF EXISTS map_tracking;
+            DROP VIEW IF EXISTS visible_members; DROP VIEW IF EXISTS effective_members;
+            DROP TRIGGER IF EXISTS activate_pending_members;
+            DROP INDEX IF EXISTS user_memberships; DROP INDEX IF EXISTS pending_character;
+            DROP INDEX IF EXISTS corporation_maps;",
+        )?;
+        for table in ["members", "pending_members", "corporation_access"] {
+            if tx.table_exists(None, table)? {
+                tx.execute_batch(&format!("ALTER TABLE {table} RENAME TO old_{table}"))?;
+                renamed.push(table);
+            }
+        }
+    }
+    tx.execute_batch(schema)?;
+    for table in renamed {
+        tx.execute_batch(&format!(
+            "INSERT INTO {table} SELECT * FROM old_{table}; DROP TABLE old_{table}"
+        ))?;
+    }
+    tx.commit()
+}
+
 #[derive(Serialize)]
 pub struct Member {
     creator: bool,
@@ -21,15 +60,30 @@ pub struct Member {
     name: String,
     role: String,
     kind: String,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    chains: std::collections::BTreeMap<i64, String>,
 }
 
 fn grants(db: &Connection, map: i64) -> Api<Vec<Member>> {
-    maps::rows(db, "SELECT u.id,u.name,m.role,u.id=maps.owner_id AS creator,'character'
+    let mut members = maps::rows(db, "SELECT u.id,u.name,m.role,u.id=maps.owner_id AS creator,'character'
         FROM members m JOIN maps ON maps.id=m.map_id JOIN users u ON u.id=m.user_id WHERE m.map_id=?1
         UNION ALL SELECT character_id,name,role,0,'character' FROM pending_members WHERE map_id=?1
         UNION ALL SELECT corporation_id,name,role,0,'corporation' FROM corporation_access WHERE map_id=?1
         ORDER BY 4 DESC,3,2 COLLATE NOCASE",
-        map, |r| Ok(Member { creator:r.get(3)?, id:r.get(0)?, name:r.get(1)?, role:r.get(2)?, kind:r.get(4)? }))
+        map, |r| Ok(Member { creator:r.get(3)?, id:r.get(0)?, name:r.get(1)?, role:r.get(2)?, kind:r.get(4)?, chains:Default::default() }))?;
+    let mut query = db.prepare_cached(
+        "SELECT origin_id,permission FROM chain_access WHERE map_id=? AND kind=? AND target=?",
+    )?;
+    for member in &mut members {
+        if member.role == "guest" {
+            member.chains = query
+                .query_map((map, &member.kind, member.id), |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+    }
+    Ok(members)
 }
 
 pub async fn members(
@@ -84,6 +138,85 @@ enum Kind {
     Corporation,
 }
 
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Character => "character",
+            Self::Corporation => "corporation",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ChainAccess {
+    id: i64,
+    kind: Kind,
+    origin: i64,
+    permission: String,
+}
+
+fn change_chain(db: &Connection, map: i64, actor: i64, input: &ChainAccess) -> Api<()> {
+    let ChainAccess {
+        id,
+        kind,
+        origin,
+        permission,
+    } = input;
+    if *kind == Kind::Character {
+        check_target(db, map, actor, *id)?;
+    }
+    if !matches!(permission.as_str(), "none" | "view" | "edit") {
+        return Err(Error::BAD);
+    }
+    let valid: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM node_preferences WHERE map_id=?1 AND system_id=?2 AND pinned=1)
+         AND EXISTS(SELECT 1 FROM members WHERE map_id=?1 AND user_id=?3 AND role='guest' AND ?4='character'
+         UNION ALL SELECT 1 FROM pending_members WHERE map_id=?1 AND character_id=?3 AND role='guest' AND ?4='character'
+         UNION ALL SELECT 1 FROM corporation_access WHERE map_id=?1 AND corporation_id=?3 AND role='guest' AND ?4='corporation')",
+        (map,origin,id,kind.name()), |row| row.get(0))?;
+    if !valid {
+        return Err(Error::NOT_FOUND);
+    }
+    if permission == "none" {
+        db.execute(
+            "DELETE FROM chain_access WHERE map_id=? AND kind=? AND target=? AND origin_id=?",
+            (map, kind.name(), id, origin),
+        )?;
+    } else {
+        db.execute(
+            "INSERT INTO chain_access VALUES(?,?,?,?,?)
+            ON CONFLICT(map_id,kind,target,origin_id) DO UPDATE SET permission=excluded.permission",
+            (map, kind.name(), id, origin, permission),
+        )?;
+    }
+    Ok(())
+}
+
+pub async fn set_chain_access(
+    State(app): State<App>,
+    Path(map): Path<i64>,
+    headers: HeaderMap,
+    Json(input): Json<ChainAccess>,
+) -> Api<StatusCode> {
+    maps::edit(app, headers, map, Role::Admin, move |db, actor| {
+        change_chain(db, map, actor, &input)?;
+        db.execute(
+            "INSERT INTO record_event(map_id,event,target,details)
+            SELECT ?1,'access.chain',name,json_object('entity',?3,'id',?4,'permission',?5)
+            FROM nodes WHERE map_id=?1 AND system_id=?2",
+            (
+                map,
+                input.origin,
+                input.kind.name(),
+                input.id,
+                input.permission,
+            ),
+        )?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
 fn check_target(db: &Connection, map: i64, actor: i64, target: i64) -> Api<()> {
     let creator: i64 = db.query_row("SELECT owner_id FROM maps WHERE id=?", [map], |r| r.get(0))?;
     if actor == target || creator == target {
@@ -120,6 +253,12 @@ fn set_grant(db: &Connection, map: i64, actor: i64, input: &MemberInput, name: &
             )?;
         }
     }
+    if role != "guest" {
+        db.execute(
+            "DELETE FROM chain_access WHERE map_id=? AND kind=? AND target=?",
+            (map, input.kind.name(), id),
+        )?;
+    }
     Ok(())
 }
 
@@ -131,7 +270,7 @@ pub async fn set_member(
 ) -> Api<StatusCode> {
     let actor = auth::user(&app, &headers).await?;
     let MemberInput { id, kind, .. } = input;
-    if !matches!(input.role.as_str(), "admin" | "viewer") || id <= 0 {
+    if !matches!(input.role.as_str(), "admin" | "viewer" | "guest") || id <= 0 {
         return Err(Error::BAD);
     }
     // No network calls under the DB lock. Re-check the session and role on commit.
@@ -202,6 +341,10 @@ fn revoke(db: &Connection, map: i64, actor: i64, kind: Kind, target: i64) -> Api
                 AND NOT EXISTS(SELECT 1 FROM members WHERE map_id=?1 AND user_id=tracked.shared_by)",(map,target))?;
         }
     }
+    db.execute(
+        "DELETE FROM chain_access WHERE map_id=? AND kind=? AND target=?",
+        (map, kind.name(), target),
+    )?;
     Ok(())
 }
 
@@ -349,6 +492,80 @@ mod tests {
             },
             "Pilot or corp",
         )
+    }
+
+    #[test]
+    fn upgrade_preserves_members_invites_and_corporations() -> Api<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE users(id INTEGER PRIMARY KEY,name TEXT NOT NULL,owner_hash TEXT);
+            CREATE TABLE maps(id INTEGER PRIMARY KEY,name TEXT,owner_id INTEGER,revision INTEGER,next_ordinal INTEGER);
+            CREATE TABLE members(map_id INTEGER,user_id INTEGER,role TEXT CHECK(role IN ('admin','viewer')));
+            CREATE TABLE pending_members(map_id INTEGER,character_id INTEGER,name TEXT,role TEXT);
+            CREATE TABLE corporation_access(map_id INTEGER,corporation_id INTEGER,name TEXT,role TEXT);
+            INSERT INTO users VALUES(1,'Owner',NULL);
+            INSERT INTO maps VALUES(1,'Legacy',1,1,1);
+            INSERT INTO members VALUES(1,1,'admin');
+            INSERT INTO pending_members VALUES(1,2,'Pilot','viewer');
+            INSERT INTO corporation_access VALUES(1,42,'Group','viewer');")?;
+        install_schema(&mut db)?;
+        install_schema(&mut db)?;
+        assert_eq!(grants(&db, 1)?.len(), 3);
+        grant(&db, 2, Kind::Character, "guest")?;
+        db.execute("INSERT INTO users(id,name) VALUES(2,'New')", [])?;
+        assert!(maps::access(&db, 1, 2, Role::Guest)? == Role::Guest);
+        assert!(maps::access(&db, 1, 2, Role::Member).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_guest_overrides_corp_and_regrant_starts_empty() -> Api<()> {
+        let db = setup()?;
+        db.execute_batch(
+            "INSERT INTO nodes(map_id,system_id,name,security,class,ordinal)
+              VALUES(1,10,'Home',-1,'C1',1),(1,20,'Scout',-1,'C1',2);
+            INSERT INTO node_preferences(map_id,system_id,pinned) VALUES(1,10,1),(1,20,1);
+            INSERT INTO node_origins VALUES(1,10,10),(1,20,20);
+            INSERT INTO affiliations VALUES(2,42,unixepoch()+600);",
+        )?;
+        let set = |kind, id, origin, permission: &str| {
+            change_chain(
+                &db,
+                1,
+                1,
+                &ChainAccess {
+                    kind,
+                    id,
+                    origin,
+                    permission: permission.into(),
+                },
+            )
+        };
+        let allowed = |system, write| {
+            maps::permissions::Scope::load(&db, 1, 2)
+                .and_then(|s| s.node(system, write))
+                .is_ok()
+        };
+        grant(&db, 42, Kind::Corporation, "guest")?;
+        set(Kind::Corporation, 42, 10, "edit")?;
+        assert!(allowed(10, true) && !allowed(20, false));
+        grant(&db, 2, Kind::Character, "guest")?;
+        assert!(!allowed(10, false));
+        set(Kind::Character, 2, 20, "view")?;
+        assert!(allowed(20, false) && !allowed(20, true));
+        assert!(set(Kind::Character, 2, 999, "edit").is_err());
+        revoke(&db, 1, 1, Kind::Character, 2)?;
+        assert!(allowed(10, true));
+        grant(&db, 2, Kind::Character, "guest")?;
+        assert!(!allowed(20, false));
+        set(Kind::Character, 2, 20, "edit")?;
+        grant(&db, 2, Kind::Character, "viewer")?;
+        grant(&db, 2, Kind::Character, "guest")?;
+        assert!(!allowed(20, false));
+        grant(&db, 3, Kind::Character, "guest")?;
+        set(Kind::Character, 3, 10, "view")?;
+        db.execute("INSERT INTO users(id,name) VALUES(3,'Invited')", [])?;
+        maps::permissions::Scope::load(&db, 1, 3)?.node(10, false)?;
+        Ok(())
     }
 
     #[test]

@@ -35,7 +35,7 @@ pub async fn share(
                 return Err(Error::NOT_FOUND);
             }
         } else {
-            maps::access(&tx, map, user, Role::Member)?;
+            maps::access(&tx, map, user, Role::Guest)?;
             if required(&tx, map)? {
                 return Err(Error(
                     StatusCode::CONFLICT,
@@ -96,13 +96,13 @@ pub async fn unshare(
     let user = auth::user(&app, &headers).await?;
     app.db(move |db| {
         let tx = db.transaction()?;
-        let role = maps::access(&tx, map, user, Role::Member)?;
+        let role = maps::access(&tx, map, user, Role::Guest)?;
         let owners: Option<(i64, i64)> = tx
             .query_row(
                 "SELECT t.shared_by,m.owner_id FROM map_tracking t
                  JOIN maps m ON m.id=t.map_id
-                 WHERE t.map_id=? AND t.character_id=?",
-                (map, id),
+                 WHERE t.map_id=? AND t.character_id=? AND (? OR t.shared_by=?)",
+                (map, id, role != Role::Guest, user),
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -915,6 +915,9 @@ fn infer_passage(db: &Connection, pilot: i64, jump: Movement, ship: &str, mass: 
                 COUNT(*) OVER (PARTITION BY l.map_id) AS choices
             FROM map_tracking t JOIN visible_links l ON l.map_id=t.map_id JOIN characters c ON c.id=t.character_id
             WHERE t.character_id=:pilot AND l.observed_at<=:time AND l.kind<>'gate' AND l.lifetime<>'closed'
+                AND EXISTS (SELECT 1 FROM visible_members m WHERE m.map_id=t.map_id AND m.user_id=t.shared_by
+                    AND (m.role<>'guest' OR EXISTS(SELECT 1 FROM guest_links g WHERE g.map_id=t.map_id
+                        AND g.user_id=t.shared_by AND g.id=l.id AND g.editable)))
                 AND ((l.a=:from AND l.b=:to) OR (l.a=:to AND l.b=:from))
         )
         INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at,source,configured_mass)

@@ -344,6 +344,15 @@ h1, h2, h3, p { margin: 0; }
 .ordinal { justify-self: end; text-align: right; max-width: 6ch; }
 .chain-track:not(:has(.ordinal:not(:empty))) .ordinal { display: none; }
 .isolated-row { display: flex; align-items: center; }
+.chain-entry { display: flex; align-items: center; position: relative; }
+.chain-entry .list-button { padding-right: 25px; }
+.chain-entry .system-tool { position: absolute; right: 2px; opacity: 0; }
+.chain-entry:is(:hover, :focus-within, .concealed) .system-tool { opacity: 1; }
+.chain-entry.concealed .list-button:not(.active) { color: var(--muted); }
+.chain-entry.occupied .system-tool { color: var(--cyan); background: var(--selected); }
+.detached-count { display: inline-flex; gap: 2px; align-items: center; color: var(--muted); }
+.detached-count svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; }
+@media (hover: none) { .chain-entry .system-tool { opacity: 1; } }
 @supports (grid-template-columns: subgrid) {
   .chain-track { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content; }
   .chain-track:not(:has(.ordinal:not(:empty))) { grid-template-columns: max-content minmax(0, 1fr) max-content; }
@@ -351,6 +360,7 @@ h1, h2, h3, p { margin: 0; }
   .system-list .chain-name:last-child { grid-column: -3 / -1; }
   #isolated-list .chain-track { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
   .isolated-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .chain-entry { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
   .isolated-row .list-button { grid-column: 1 / -2; }
 }
 .list-pilot-counts { margin-left: auto; display: flex; gap: 3px; flex: none; font: 700 .75rem var(--mono); }
@@ -1155,7 +1165,7 @@ dialog:has(.account-characters) { width: min(600px, calc(100% - 20px)); padding:
   .account-characters .data-row { flex-wrap: wrap; }
   .account-characters .label { flex-basis: 150px; }
 }
-dialog:has(.access-list) { padding: 12px; }
+dialog:has(.access-list) { padding: 12px; width: min(520px, calc(100% - 24px)); }
 dialog:has(.access-list) .dialog-heading { padding-bottom: 3px; }
 dialog:has(.access-list) h2 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .access-list input { margin: 5px 0 9px; }
@@ -1170,6 +1180,25 @@ dialog:has(.access-list) h2 { overflow: hidden; white-space: nowrap; text-overfl
 .access-rows { display: flex; flex-direction: column; }
 .access-row { display: flex; align-items: center; gap: 7px; min-height: 37px; padding: 3px 0; font-size: .85rem; }
 .access-row + .access-row { border-top: 1px solid var(--divider); }
+#guest-settings { width: min(440px, calc(100% - 24px)); padding: 12px; }
+#guest-settings[open] { display: flex; flex-direction: column; }
+#guest-settings::backdrop { background: #060b1299; }
+#guest-settings .dialog-heading { padding-bottom: 6px; }
+#guest-settings h2 { white-space: normal; }
+.chain-grants { overflow-y: auto; overscroll-behavior: contain; }
+.grant-row { display: flex; align-items: center; gap: 6px; min-height: 36px; font-size: .85rem; }
+.grant-row + .grant-row { border-top: 1px solid var(--divider); }
+.grant-row .truncate { flex: 1; min-width: 0; }
+.grant-buttons { display: flex; border: 1px solid var(--divider); border-radius: 5px; }
+.grant-buttons button { padding: 4px 8px; border: none; background: transparent; color: var(--muted); font-size: .75rem; border-radius: 4px; }
+.grant-buttons button:hover { background: var(--hover); color: var(--text); }
+.grant-buttons button[aria-pressed=true] { color: var(--cyan); background: var(--selected); }
+.grant-buttons[aria-busy=true] { opacity: .65; }
+@media (max-width: 430px) {
+  .grant-buttons button { padding-inline: 5px; }
+  .grant-row { flex-wrap: wrap; padding-block: 5px; }
+  .grant-row .truncate { min-width: 80px; }
+}
 .access-row .truncate { flex: 1; min-width: 0; }
 .access-row .icon-button { min-width: 26px; width: 26px; height: 26px; color: var(--muted); border: none; background: transparent; }
 .access-row .icon-button:hover { color: var(--red); }

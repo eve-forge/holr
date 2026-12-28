@@ -154,7 +154,7 @@ async fn run() -> Result<()> {
     }
     let mut db = Connection::open(&db_path).context("cannot open HOLR_DB")?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch(include_str!("schema.sql"))?;
+    access::install_schema(&mut db)?;
     maps::migrate_node_preferences(&mut db)?;
     maps::migrate_system_settings(&mut db)?;
     maps::migrate_link_settings(&mut db)?;
@@ -175,6 +175,7 @@ async fn run() -> Result<()> {
 
     let live = live::Hub::install(&db)?;
     maps::initialize(&mut db).map_err(|error| anyhow::anyhow!("link expiry failed: {error:?}"))?;
+    maps::origins::initialize(&mut db)?;
     let app = App {
         live,
         db: Arc::new(Mutex::new(db)),
@@ -360,6 +361,10 @@ fn router(app: App) -> Router {
             delete(access::remove_member),
         )
         .route("/api/maps/{map}/directory", get(access::directory))
+        .route(
+            "/api/maps/{map}/chain-access",
+            put(access::set_chain_access),
+        )
         .route(
             "/api/maps/{map}/corporations/{id}",
             delete(access::remove_corporation),

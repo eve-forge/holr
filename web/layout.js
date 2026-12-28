@@ -405,6 +405,23 @@ export function linkWarningBox({ time, shortTime, mass, iconWidth = 0 }, sizeWid
 
 const isKnownSpace = (node) => ["HS", "LS", "NS", "POCH"].includes(node.class);
 
+// Each origin is counted separately even if a detached branch reaches a different pin.
+export function detachedMembers(nodes, adjacent) {
+  const component = new Map(), detached = new Map();
+  for (const { id } of nodes) {
+    if (component.has(id)) continue;
+    for (const member of hopDistances(adjacent, id).keys()) component.set(member, id);
+  }
+  for (const { id, origins } of nodes) {
+    for (const root of origins) {
+      if (component.get(id) === component.get(root)) continue;
+      if (!detached.has(root)) detached.set(root, []);
+      detached.get(root).push(id);
+    }
+  }
+  return detached;
+}
+
 // Collapse each path at the first other pin. A — B — C must not imply A — C.
 export function chainIndex(adjacent, pins, savedOrder = []) {
   const neighbors = new Map([...pins].map(id => [id, new Map()]));
@@ -453,11 +470,17 @@ export function chainTracks(neighbors, ids) {
 }
 
 function chainSystems(adjacent, pins, anchor, nodes) {
-  // Keep the entire local branch, stopping at each neighbouring pin.
   const visible = new Set([anchor]);
-  for (const id of visible) {
-    if (id !== anchor && pins.has(id)) continue;
-    for (const next of adjacent.get(id)) visible.add(next);
+  if (nodes.some(n => n.origins?.includes(anchor))) {
+    for (const node of nodes) {
+      if (node.origins?.includes(anchor)) visible.add(node.id);
+    }
+  } else {
+    // Older snapshots only describe connectivity.
+    for (const id of visible) {
+      if (id !== anchor && pins.has(id)) continue;
+      for (const next of adjacent.get(id)) visible.add(next);
+    }
   }
   if (pins.size === 1) return visible;
 
@@ -629,18 +652,53 @@ export function isolatedChains(roots, pilots) {
   return chains;
 }
 
-// Both layouts share chain visibility, discovery order and shortest hop levels.
-function chainForest(nodes, links, anchor) {
-  links = links.filter(link => link.lifetime !== "closed");
+// Keep just the old bridges needed to place disconnected pieces. A real
+// alternate path, a deleted endpoint or a reconnection retires the bridge.
+export function placementLinks(nodes, links, previous = []) {
+  const parent = new Map(nodes.map(n => [n.id, n.id]));
+  const root = id => {
+    while (parent.get(id) !== id) {
+      parent.set(id, parent.get(parent.get(id)));
+      id = parent.get(id);
+    }
+    return id;
+  };
+  const join = (a, b) => {
+    if (!parent.has(a) || !parent.has(b)) return false;
+    const left = root(a), right = root(b);
+    if (left === right) return false;
+    parent.set(left, right);
+    return true;
+  };
+  const result = links.filter(l => l.lifetime !== "closed");
+  for (const { a, b } of result) join(a, b);
+  for (const link of previous) {
+    if (link && join(link.a, link.b)) {
+      result.push({ id: link.id, a: link.a, b: link.b, placementOnly: true });
+    }
+  }
+  return result.sort((a, b) => a.id - b.id);
+}
+
+function adjacency(nodes, links) {
   const adjacent = new Map(nodes.map((node) => [node.id, []]));
   for (const link of links) {
     adjacent.get(link.a).push(link.b);
     adjacent.get(link.b).push(link.a);
   }
+  return adjacent;
+}
+
+// Keep the placement graph private. All consumers of layout.adjacent see
+// only traversable links, including chain counts and route previews.
+function chainForest(nodes, links, anchor) {
+  links = links.filter(link => link.lifetime !== "closed");
+  const adjacent = adjacency(nodes, links);
+  const live = links.some(l => l.placementOnly) ? adjacency(nodes, links.filter(l => !l.placementOnly)) : adjacent;
   const assigned = new Set();
   const pins = new Set(nodes.filter((node) => node.pinned).map((node) => node.id));
-  const visible = pins.has(anchor) ? chainSystems(adjacent, pins, anchor, nodes)
-    : adjacent.has(anchor) ? new Set(hopDistances(adjacent, anchor).keys()) : null;
+  const visible = pins.has(anchor) ? chainSystems(live, pins, anchor, nodes)
+    : live.has(anchor) ? new Set(hopDistances(live, anchor).keys()) : null;
   const groups = [];
   const queue = [];
   let head = 0;
@@ -666,6 +724,11 @@ function chainForest(nodes, links, anchor) {
   if (visible) {
     seed(anchor);
     expand();
+    for (const id of visible) {
+      if (assigned.has(id)) continue;
+      seed(id);
+      expand();
+    }
     links = links.filter(({ a, b }) => visible.has(a) && visible.has(b));
   } else {
     for (const id of pins) seed(id);
@@ -677,7 +740,7 @@ function chainForest(nodes, links, anchor) {
     }
   }
 
-  return { groups, adjacent, links, visible };
+  return { groups, adjacent, live, links, visible };
 }
 
 // A direction belongs to one fork. If a shortcut changes the parent, the
@@ -733,7 +796,7 @@ function applyDirections(group, level, points, angles, directions, radius, adjac
 }
 
 export function radialLayout(nodes, edges, anchor = null, splitOrbits = false, directions = new Map(), spacing = 1) {
-  const { groups, adjacent, links } = chainForest(nodes, edges, anchor);
+  const { groups, adjacent, live, links } = chainForest(nodes, edges, anchor);
   const points = new Map();
   for (const group of groups) {
     const root = { x: 0, y: 0, angle: -Math.PI / 2, root: group.root, depth: 0 };
@@ -787,7 +850,7 @@ export function radialLayout(nodes, edges, anchor = null, splitOrbits = false, d
   }
 
   if (groups.length > 1) packComponents(placeGroups(groups, groupBridges(groups, points, links), points));
-  return assembleLayout(points, groups, adjacent, links, false);
+  return assembleLayout(points, groups, live, links, false);
 }
 
 // Subdivide the initial tree spacing so neighbours can stay aligned.
@@ -857,7 +920,62 @@ function manualPosition(positions, id, cursor, project) {
   }
 }
 
-export function manualLayout(nodes, edges, anchor = null, saved = new Map(), move, hasLabel = systemLabel) {
+// A pinned tree owns only its exclusive cards. Shared junctions are fixed
+// anchors too, so two trees can grow independently across an intersection.
+function arrangeManualTrees(nodes, placement, positions, saved, move) {
+  for (const pin of nodes) {
+    if (!pin.pinned) continue;
+    const previous = saved.get(pin.id)?.tree;
+    const requested = move?.id === pin.id && move.tree !== undefined;
+    const direction = requested ? move.tree : previous?.direction;
+    if (!["up", "down", "left", "right"].includes(direction)) continue;
+    const members = [pin];
+    for (const node of nodes) {
+      if (node.pinned || !node.origins?.includes(pin.id)) continue;
+      members.push(node.origins.length === 1 ? node : { ...node, pinned: true });
+    }
+    const ids = new Set(members.map(n => n.id));
+    const links = placement.filter(l => ids.has(l.a) && ids.has(l.b));
+    const { groups } = chainForest(members, links, null);
+    // Keep manual adjustments across reloads and unrelated graph changes.
+    // A cut with a remembered placement edge leaves the same tree intact.
+    const shape = JSON.stringify(groups.map(({ root, levels }) => {
+      const { x, y } = positions.get(root);
+      return [root, x, y, levels.map(level => level.map(n => [n.id, n.parent]))];
+    }));
+    positions.get(pin.id).tree = { direction, shape };
+    if (!requested && previous?.shape === shape) continue;
+    const { points, tree, step } = treePoints(groups, direction);
+    const obstacles = [];
+    for (const [id, p] of positions) if (!points.get(id)?.depth) obstacles.push(p);
+    const { axis } = tree;
+    const increment = manualGrid[axis] * Math.sign(step);
+    for (const group of groups) {
+      layoutBranches(group, points, tree);
+      const origin = positions.get(group.root);
+      let shift = 0;
+      for (const level of group.levels.slice(1)) {
+        const row = level.map(({ id }) => {
+          const point = points.get(id);
+          const target = gridPoint({ x: origin.x + point.x, y: origin.y + point.y });
+          target[axis] += shift;
+          return target;
+        });
+        // Stretch the gap before a blocked level without breaking its alignment.
+        while (row.some(p => obstacles.some(q => needsSpace(p, q)))) {
+          shift += increment;
+          for (const p of row) p[axis] += increment;
+        }
+        level.forEach(({ id }, index) => {
+          obstacles.push(row[index]);
+          positions.set(id, row[index]);
+        });
+      }
+    }
+  }
+}
+
+export function manualLayout(nodes, edges, anchor = null, saved = new Map(), move, hasLabel = systemLabel, placement = edges) {
   const { visible, adjacent, links } = chainForest(nodes, edges, anchor);
   // Keep the entire map in storage, even while looking at one chain.
   const positions = new Map();
@@ -893,7 +1011,7 @@ export function manualLayout(nodes, edges, anchor = null, saved = new Map(), mov
       expand(new Set([id]));
     }
   }
-  if (move && positions.has(move.id) && (!visible || visible.has(move.id))) {
+  if (move?.point && positions.has(move.id) && (!visible || visible.has(move.id))) {
     const viewport = move.viewport ?? (visible ? { visible } : null);
     const { id, point, targets, blocked } = manualTarget(positions, move.id, move.point, viewport, move.targets);
     const previous = positions.get(id);
@@ -916,6 +1034,7 @@ export function manualLayout(nodes, edges, anchor = null, saved = new Map(), mov
       }
     }
   }
+  arrangeManualTrees(nodes, placement, positions, saved, move);
   const points = visible ? new Map([...positions].filter(([id]) => visible.has(id))) : new Map(positions);
   const labelled = new Set(nodes.filter(hasLabel).map(node => node.id));
   // A valid 3D drop can be tighter when viewed from above. Keep the saved
@@ -949,8 +1068,7 @@ export function dragScene(scene, links, targets) {
 const verticalTree = { axis: "y", cross: "x", step: ringHeight, spacing: ringWidth, size: cardHeight, breadth: cardWidth };
 const horizontalTree = { axis: "x", cross: "y", step: ringWidth, spacing: ringHeight, size: cardWidth, breadth: cardHeight };
 
-export function treeLayout(nodes, edges, anchor = null, direction = "down") {
-  const { groups, adjacent, links } = chainForest(nodes, edges, anchor);
+function treePoints(groups, direction) {
   const points = new Map();
   const tree = direction === "left" || direction === "right" ? horizontalTree : verticalTree;
   const step = direction === "up" || direction === "left" ? -tree.step : tree.step;
@@ -960,9 +1078,15 @@ export function treeLayout(nodes, edges, anchor = null, direction = "down") {
       for (const { id, parent } of level) points.set(id, { root, parent, depth, [tree.axis]: step * depth });
     }
   }
+  return { points, tree, step };
+}
+
+export function treeLayout(nodes, edges, anchor = null, direction = "down") {
+  const { groups, live, links } = chainForest(nodes, edges, anchor);
+  const { points, tree } = treePoints(groups, direction);
   if (groups.length === 1) layoutBranches(groups[0], points, tree);
   else if (groups.length) packComponents(placeTrees(groups, groupBridges(groups, points, links), points, tree));
-  return assembleLayout(points, groups, adjacent, links, tree);
+  return assembleLayout(points, groups, live, links, tree);
 }
 
 function layoutBranches(group, points, { cross, spacing }) {
@@ -1031,7 +1155,19 @@ function assembleLayout(points, groups, adjacent, links, tree) {
     point.x = group.x + group.flipX * point.x;
     point.y = group.y + group.flipY * point.y;
   }
-  return connectPoints(points, groups, adjacent, links, 1, tree);
+  return connectPoints(points, groups, adjacent, links.filter(l => !l.placementOnly), 1, tree);
+}
+
+// Filter after packing so hiding a chain cannot move the others.
+export function hideChains(layout, nodes, links, hidden) {
+  if (!hidden.size) return layout;
+  const points = new Map(layout.points);
+  for (const { id, origins } of nodes) {
+    if (origins?.length && origins.every(root => hidden.has(root))) points.delete(id);
+  }
+  const groups = layout.groups.filter(group => points.has(group.root));
+  const visible = links.filter(l => points.has(l.a) && points.has(l.b) && layout.edges.has(l.id));
+  return { ...layout, ...connectPoints(points, groups, layout.adjacent, visible, layout.cardScale, layout.tree) };
 }
 
 // Interpolate in the displayed projection. Rebuild ports from the moving

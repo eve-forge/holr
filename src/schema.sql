@@ -1,6 +1,7 @@
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
+-- Transactional schema
 
 CREATE TABLE IF NOT EXISTS npc_hours (
     ended INTEGER PRIMARY KEY,
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS maps (
 CREATE TABLE IF NOT EXISTS members (
     map_id INTEGER NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id),
-    role TEXT NOT NULL CHECK (role IN ('admin','viewer')),
+    role TEXT NOT NULL CHECK (role IN ('admin','viewer','guest')),
     PRIMARY KEY (map_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS user_memberships ON members(user_id, map_id);
@@ -55,6 +56,15 @@ CREATE TABLE IF NOT EXISTS nodes (
     last_cut_at INTEGER,
     PRIMARY KEY (map_id, system_id),
     UNIQUE (map_id, ordinal)
+);
+-- Discovery belongs to the map, independently of live wormholes and layout.
+CREATE TABLE IF NOT EXISTS node_origins (
+    map_id INTEGER NOT NULL,
+    system_id INTEGER NOT NULL,
+    origin_id INTEGER NOT NULL,
+    PRIMARY KEY (map_id, system_id, origin_id),
+    FOREIGN KEY (map_id, system_id) REFERENCES nodes(map_id, system_id) ON DELETE CASCADE,
+    FOREIGN KEY (map_id, origin_id) REFERENCES nodes(map_id, system_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS system_signatures (
     map_id INTEGER NOT NULL,
@@ -280,7 +290,7 @@ CREATE TABLE IF NOT EXISTS pending_members (
     map_id INTEGER NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
     character_id INTEGER NOT NULL,
     name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK(role IN ('admin','viewer')),
+    role TEXT NOT NULL CHECK(role IN ('admin','viewer','guest')),
     PRIMARY KEY(map_id,character_id)
 );
 CREATE INDEX IF NOT EXISTS pending_character ON pending_members(character_id);
@@ -294,7 +304,7 @@ CREATE TABLE IF NOT EXISTS corporation_access (
     map_id INTEGER NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
     corporation_id INTEGER NOT NULL,
     name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK(role IN ('admin','viewer')),
+    role TEXT NOT NULL CHECK(role IN ('admin','viewer','guest')),
     PRIMARY KEY(map_id,corporation_id)
 );
 CREATE INDEX IF NOT EXISTS corporation_maps ON corporation_access(corporation_id,map_id);
@@ -304,6 +314,44 @@ CREATE TABLE IF NOT EXISTS affiliations (
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS corporation_users ON affiliations(corporation_id,user_id);
+CREATE TABLE IF NOT EXISTS chain_access (
+    map_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('character','corporation')),
+    target INTEGER NOT NULL,
+    origin_id INTEGER NOT NULL,
+    permission TEXT NOT NULL CHECK(permission IN ('view','edit')),
+    PRIMARY KEY(map_id,kind,target,origin_id),
+    FOREIGN KEY(map_id,origin_id) REFERENCES nodes(map_id,system_id) ON DELETE CASCADE
+);
+-- An explicit character grant takes precedence even if it grants no chains.
+CREATE VIEW IF NOT EXISTS guest_chains AS
+    SELECT m.map_id,m.user_id,g.origin_id,g.permission FROM members m
+    JOIN chain_access g ON g.map_id=m.map_id AND g.kind='character' AND g.target=m.user_id
+    WHERE m.role='guest'
+    UNION ALL
+    SELECT c.map_id,a.user_id,g.origin_id,g.permission FROM corporation_access c
+    JOIN affiliations a USING(corporation_id)
+    JOIN chain_access g ON g.map_id=c.map_id AND g.kind='corporation' AND g.target=c.corporation_id
+    WHERE c.role='guest' AND a.expires_at>unixepoch() AND NOT EXISTS (
+        SELECT 1 FROM members m WHERE m.map_id=c.map_id AND m.user_id=a.user_id
+    );
+CREATE VIEW IF NOT EXISTS guest_systems AS
+    SELECT g.map_id,g.user_id,o.system_id,MAX(g.permission='edit') AS editable
+    FROM guest_chains g JOIN node_origins o USING(map_id,origin_id)
+    GROUP BY g.map_id,g.user_id,o.system_id;
+-- A bridge between different chains requires both endpoints. Within one
+-- or more shared chains, permission must come from a common origin.
+CREATE VIEW IF NOT EXISTS guest_links AS
+    SELECT l.map_id,l.id,a.user_id,MIN(a.editable,b.editable,
+        COALESCE(MAX(g.permission='edit'),1)) AS editable
+    FROM links l
+    JOIN guest_systems a ON a.map_id=l.map_id AND a.system_id=l.a
+    JOIN guest_systems b ON b.map_id=l.map_id AND b.system_id=l.b AND b.user_id=a.user_id
+    LEFT JOIN node_origins o ON o.map_id=l.map_id AND o.system_id=l.a AND EXISTS(
+        SELECT 1 FROM node_origins p WHERE p.map_id=l.map_id AND p.system_id=l.b AND p.origin_id=o.origin_id)
+    LEFT JOIN guest_chains g ON g.map_id=l.map_id AND g.user_id=a.user_id AND g.origin_id=o.origin_id
+    GROUP BY l.map_id,l.id,a.user_id
+    HAVING COUNT(o.origin_id)=0 OR COUNT(g.origin_id)>0;
 CREATE VIEW IF NOT EXISTS effective_members AS
     SELECT map_id,user_id,role FROM members
     UNION ALL

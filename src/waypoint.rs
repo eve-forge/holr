@@ -70,7 +70,7 @@ enum Grant {
 }
 
 fn grant(db: &Connection, user: i64, id: i64, map: i64, system: i64) -> Api<Grant> {
-    maps::access(db, map, user, maps::Role::Member)?;
+    maps::permissions::Scope::load(db, map, user)?.node(system, false)?;
     db.query_row(
         "SELECT 1 FROM visible_nodes WHERE map_id=? AND system_id=?",
         (map, system),
@@ -153,7 +153,7 @@ pub async fn route(
     let id = input.character_id;
     let points = input.points(system)?;
     let permission = move |db: &mut Connection| {
-        maps::access(db, map, user, maps::Role::Member)?;
+        maps::access(db, map, user, maps::Role::Guest)?;
         pilot_grant(db, user, id)
     };
     for &point in &points {

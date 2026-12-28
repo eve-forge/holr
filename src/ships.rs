@@ -131,7 +131,9 @@ pub fn pending(db: &Connection, user: i64) -> Api<Vec<Value>> {
         JOIN passages p ON p.id=q.passage_id JOIN links l ON l.id=p.link_id
         JOIN nodes a ON a.map_id=l.map_id AND a.system_id=l.a JOIN nodes b ON b.map_id=l.map_id AND b.system_id=l.b
         WHERE c.user_id=?1 AND l.kind<>'gate' AND (l.closed_at IS NULL OR l.close_reason='mass')
-        AND EXISTS(SELECT 1 FROM visible_members m WHERE m.user_id=?1 AND m.map_id=l.map_id)
+        AND EXISTS(SELECT 1 FROM visible_members m WHERE m.user_id=?1 AND m.map_id=l.map_id
+            AND (m.role<>'guest' OR EXISTS(SELECT 1 FROM guest_links g WHERE g.user_id=?1
+                AND g.map_id=l.map_id AND g.id=l.id AND g.editable)))
         GROUP BY q.jump_id ORDER BY p.observed_at,q.jump_id")?;
     let rows = stmt.query_map([user], |r| {
         Ok(json!({
@@ -159,7 +161,9 @@ pub(crate) fn resolve(db: &mut Connection, user: i64, choice: Confirmation) -> A
             JOIN passages p ON p.id=q.passage_id JOIN links l ON l.id=p.link_id
             JOIN account_characters c ON c.character_id=q.character_id AND c.user_id=?1
             WHERE q.jump_id=?2 AND p.source='esi' AND l.kind<>'gate' AND (l.closed_at IS NULL OR l.close_reason='mass')
-            AND EXISTS(SELECT 1 FROM visible_members m WHERE m.user_id=?1 AND m.map_id=l.map_id)")?;
+            AND EXISTS(SELECT 1 FROM visible_members m WHERE m.user_id=?1 AND m.map_id=l.map_id
+            AND (m.role<>'guest' OR EXISTS(SELECT 1 FROM guest_links g WHERE g.user_id=?1
+                AND g.map_id=l.map_id AND g.id=l.id AND g.editable)))")?;
         let mut links = std::collections::BTreeMap::new();
         let mut count = 0;
         for jump in choice.jumps {

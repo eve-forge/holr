@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::LazyLock};
 
 mod lifecycle;
+pub(crate) mod origins;
+pub(crate) mod permissions;
 pub use lifecycle::{check_mass, initialize, run_expiry};
 
 use crate::{
@@ -18,6 +20,7 @@ use crate::{
     now,
     wormholes::{self, Endpoint},
 };
+use permissions::Scope;
 
 // CCP Tranquility SDE 20261207T110646Z, wormhole group 988,
 // dogma attribute 1385 (maximum jump mass), converted from kilograms to tonnes.
@@ -78,6 +81,7 @@ fn link_has_c1(db: &Connection, map: i64, link: i64) -> Api<bool> {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
+    Guest,
     // Stored and sent as "viewer" for compatibility with existing maps.
     Member,
     Admin,
@@ -87,11 +91,13 @@ impl Role {
     fn from_db(value: &str) -> Self {
         match value {
             "admin" => Self::Admin,
-            _ => Self::Member,
+            "viewer" => Self::Member,
+            _ => Self::Guest,
         }
     }
     fn name(self) -> &'static str {
         match self {
+            Self::Guest => "guest",
             Self::Admin => "admin",
             Self::Member => "viewer",
         }
@@ -321,6 +327,8 @@ fn locate_character(db: &Connection, user: i64, character: i64) -> Api<Character
              JOIN visible_nodes n ON n.map_id=m.map_id
              LEFT JOIN map_tracking t ON t.map_id=m.map_id AND t.character_id=?2
              WHERE m.user_id=?1 AND n.system_id=c.system_id
+             AND (m.role<>'guest' OR EXISTS(SELECT 1 FROM guest_systems g
+                 WHERE g.map_id=m.map_id AND g.user_id=m.user_id AND g.system_id=n.system_id))
              ORDER BY t.character_id IS NOT NULL DESC, m.map_id LIMIT 1
          )
          FROM account_characters a JOIN characters c ON c.id=a.character_id
@@ -513,6 +521,11 @@ struct Signature {
 
 #[derive(Serialize)]
 struct Node {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removable: Option<bool>,
+    origins: Vec<i64>,
     id: i64,
     name: String,
     security: f64,
@@ -533,6 +546,8 @@ struct Node {
 
 #[derive(Serialize)]
 struct Link {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editable: Option<bool>,
     id: i64,
     a: i64,
     b: i64,
@@ -713,13 +728,13 @@ pub async fn snapshot(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     app.db(move |db| {
-        let role = access(db, map, user, Role::Member)?;
+        let role = access(db, map, user, Role::Guest)?;
         let (name, revision): (String, i64) =
             db.query_row("SELECT name,revision FROM maps WHERE id=?", [map], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
         let tag = format!(
-            "\"map-{map}-{revision}-{}-{}\"",
+            "\"map-{map}-{revision}-{user}-{}-{}\"",
             role.name(),
             crate::BUILD_ID
         );
@@ -730,14 +745,21 @@ pub async fn snapshot(
         }) {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
-            let body = match cached.get(&map) {
-                Some((cached_revision, body)) if cached_revision == revision => body,
-                _ => {
-                    let snapshot = read_snapshot(db, map, name, revision)?;
-                    let body =
-                        Bytes::from(serde_json::to_vec(&snapshot).map_err(|_| Error::INTERNAL)?);
-                    cached.insert(map, (revision, body.clone()));
-                    body
+            let body = if role == Role::Guest {
+                let mut snapshot = read_snapshot(db, map, name, revision)?;
+                Scope::load(db, map, user)?.filter(db, &mut snapshot)?;
+                Bytes::from(serde_json::to_vec(&snapshot).map_err(|_| Error::INTERNAL)?)
+            } else {
+                match cached.get(&map) {
+                    Some((cached_revision, body)) if cached_revision == revision => body,
+                    _ => {
+                        let snapshot = read_snapshot(db, map, name, revision)?;
+                        let body = Bytes::from(
+                            serde_json::to_vec(&snapshot).map_err(|_| Error::INTERNAL)?,
+                        );
+                        cached.insert(map, (revision, body.clone()));
+                        body
+                    }
                 }
             };
             ([(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -752,6 +774,7 @@ pub async fn snapshot(
 }
 
 fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<Snapshot> {
+    let mut origins = origins::read(db, map)?;
     let mut scans = HashMap::<i64, Vec<Signature>>::new();
     for (system, signature) in rows(
         db,
@@ -785,6 +808,8 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
         |r| {
             let id = r.get(0)?;
             Ok(Node {
+                editable:None, removable:None,
+                origins: origins.remove(&id).unwrap_or_default(),
                 id,
                 signatures: scans.remove(&id).unwrap_or_default(),
                 name: r.get(1)?,
@@ -827,7 +852,7 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
             let expires_at = end.and_then(|end| clock.removal(end));
             let auto_lifetime = lifecycle::automatic(&r.get::<_, String>(6)?);
             let lifetime_window = end.map(|end| [early.unwrap_or(end).min(end), end]);
-            Ok(Link { id:r.get(0)?, a:r.get(1)?, b:r.get(2)?, signature:r.get(3)?, code, kind, inferred_code:None, inferred_total_mass_t:None,
+            Ok(Link { editable:None, id:r.get(0)?, a:r.get(1)?, b:r.get(2)?, signature:r.get(3)?, code, kind, inferred_code:None, inferred_total_mass_t:None,
                 lifetime:lifetime.into(), auto_lifetime, first_seen_at:r.get(16)?, lifetime_window, expires_at, mass_state:r.get(7)?, mass_floor:None, total_mass_t:r.get(8)?, mass_range_t:None, auto_size:r.get(18)?, max_jump_t, direction:r.get(10)?,
                 observed_at:r.get(11)?, passed_t:r.get(12)?, count:r.get(13)?, save_mass:r.get(14)?, manual_count:r.get(15)?, has_estimate:r.get(20)? })
         })?;
@@ -1073,7 +1098,8 @@ pub async fn routes(
     let origin = query.from;
     let input = app
         .db(move |db| {
-            access(db, map, user, Role::Member)?;
+            let scope = Scope::load(db, map, user)?;
+            scope.node(origin, false)?;
             let valid: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM visible_nodes WHERE map_id=? AND system_id=?)",
                 (map, origin),
@@ -1089,6 +1115,7 @@ pub async fn routes(
                     // Keep the original API for clients that still send extra targets.
                     included.insert(origin);
                     let mut common = common_routes(db, map)?;
+                    scope.routes(&mut common);
                     common.extend(extra);
                     common
                 }
@@ -1105,11 +1132,17 @@ pub async fn routes(
 
             let connections = rows(
                 db,
-                "SELECT DISTINCT min(a,b),max(a,b) FROM visible_links
-             WHERE map_id=? AND lifetime<>'closed' AND kind<>'gate' ORDER BY 1,2",
+                "SELECT id,min(a,b),max(a,b) FROM visible_links
+             WHERE map_id=? AND lifetime<>'closed' AND kind<>'gate' ORDER BY 2,3",
                 map,
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
+            let mut connections: Vec<_> = connections
+                .into_iter()
+                .filter(|(id, _, _)| scope.sees_link(*id))
+                .map(|(_, a, b)| (a, b))
+                .collect();
+            connections.dedup();
             Ok(MapRouteInput {
                 origin,
                 targets,
@@ -1125,6 +1158,8 @@ pub async fn routes(
 
 #[derive(Default, Deserialize)]
 pub struct NodeEdit {
+    origins: Option<Vec<i64>>,
+    split_branch: Option<bool>,
     ordinal: Option<i64>,
     label: Option<String>,
     custom_label: Option<String>,
@@ -1140,7 +1175,11 @@ pub struct NodeEdit {
 impl NodeEdit {
     fn required_role(&self) -> Role {
         // Both the current and legacy fields control pinning.
-        if self.pinned.is_some() || self.locked.is_some() {
+        if self.pinned.is_some()
+            || self.locked.is_some()
+            || self.origins.is_some()
+            || self.split_branch.is_some()
+        {
             Role::Admin
         } else {
             Role::Member
@@ -1182,6 +1221,9 @@ impl NodeEdit {
 
     fn save_preferences(&self, db: &Connection, map: i64, system: i64) -> Api<()> {
         let pinned = self.pinned.or(self.locked);
+        if self.split_branch.is_some() && pinned != Some(true) {
+            return Err(Error::BAD);
+        }
         if let Some(pin) = pinned {
             let mut order = chain_order(db, map)?;
             if order.is_empty() {
@@ -1210,6 +1252,12 @@ impl NodeEdit {
                    pinned=COALESCE(?3,node_preferences.pinned), status=COALESCE(?4,node_preferences.status),
                    rally=COALESCE(?5,node_preferences.rally)",
                 (map,system,pinned,&self.status,rally))?;
+        }
+        if let Some(pin) = pinned {
+            origins::pin_changed(db, map, system, pin, self.split_branch.unwrap_or(false))?;
+        }
+        if let Some(ids) = &self.origins {
+            origins::set(db, map, system, ids)?;
         }
         Ok(())
     }
@@ -1336,7 +1384,13 @@ pub async fn edit_node(
     headers: HeaderMap,
     Json(input): Json<NodeEdit>,
 ) -> Api<StatusCode> {
-    edit(app, headers, map, input.required_role(), move |db, _| {
+    let minimum = if input.required_role() == Role::Admin {
+        Role::Admin
+    } else {
+        Role::Guest
+    };
+    edit(app, headers, map, minimum, move |db, user| {
+        Scope::load(db, map, user)?.node(system, true)?;
         input.validate()?;
         input.save_fields(db, map, system)?;
         Ok(StatusCode::NO_CONTENT)
@@ -1362,7 +1416,8 @@ pub async fn set_signature_kind(
         "wormhole" | "data" | "relic" | "gas" | "combat" | "ore" => Some(input.kind),
         _ => return Err(Error::BAD),
     };
-    edit(app, headers, map, Role::Member, move |db, _| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db,map,user)?.node(system,true)?;
         let name: String = db
             .query_row(
                 "SELECT name FROM visible_nodes WHERE map_id=? AND system_id=?",
@@ -1430,7 +1485,8 @@ pub async fn undo_signatures(
     Path((map, system, batch)): Path<(i64, i64, i64)>,
     headers: HeaderMap,
 ) -> Api<Json<usize>> {
-    edit(app, headers, map, Role::Member, move |db, user| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db, map, user)?.node(system, true)?;
         let (name, ids): (String, String) = db
             .query_row(
                 "SELECT n.name,json_group_array(d.signature) FROM signature_deletions d
@@ -1500,7 +1556,8 @@ pub async fn sync_signatures(
         }
     }
     scan.previous.sort_unstable();
-    edit(app, headers, map, Role::Member, move |db, user| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db,map,user)?.node(system,true)?;
         // Each committed edit increments the map revision, even within the same second.
         let (name, batch): (String, i64) = db.query_row(
             "SELECT n.name,m.revision FROM visible_nodes n JOIN maps m ON m.id=n.map_id
@@ -1587,7 +1644,8 @@ pub async fn remove_node(
     Path((map, system)): Path<(i64, i64)>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
-    edit(app, headers, map, Role::Member, move |db, user| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db, map, user)?.delete(db, map, &[system])?;
         archive_nodes(db, map, user, &[system])?;
         Ok(StatusCode::NO_CONTENT)
     })
@@ -1653,7 +1711,8 @@ pub async fn delete_nodes(
     headers: HeaderMap,
     Json(input): Json<DeleteNodes>,
 ) -> Api<(StatusCode, Json<DeleteResult>)> {
-    edit(app, headers, map, Role::Member, move |db, user| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db, map, user)?.delete(db, map, &input.systems)?;
         Ok((
             StatusCode::CREATED,
             Json(archive_nodes(db, map, user, &input.systems)?),
@@ -2107,6 +2166,7 @@ fn insert_link(db: &Connection, map: i64, input: &LinkInput, observed_at: i64) -
         params![map,a,b,f.signature,f.code,kind,lifetime,f.mass_state,f.total_mass_t,jump,f.direction,observed_at,f.save_mass.unwrap_or(false),size_cleared])?;
     let link = db.last_insert_rowid();
     lifecycle::recalculate(db, link, None)?;
+    origins::inherit(db, map, *a, *b)?;
     Ok(link)
 }
 
@@ -2120,7 +2180,7 @@ pub fn discover_tracked_jump(
 ) -> Api<bool> {
     let maps = db
         .prepare_cached(
-            "SELECT t.map_id FROM map_tracking t
+            "SELECT t.map_id,t.shared_by FROM map_tracking t
          WHERE t.character_id=?2
          AND (NOT ?4 OR EXISTS (SELECT 1 FROM gate_tracking g
               WHERE g.character_id=t.character_id AND g.user_id=t.shared_by))
@@ -2131,9 +2191,16 @@ pub fn discover_tracked_jump(
          AND NOT EXISTS (SELECT 1 FROM visible_links l WHERE l.map_id=t.map_id AND l.lifetime<>'closed'
             AND ((l.a=?1 AND l.b=?3) OR (l.a=?3 AND l.b=?1)))",
         )?
-        .query_map((from.id, pilot, to.id, gate, time), |row| row.get::<_, i64>(0))?
+        .query_map((from.id, pilot, to.id, gate, time), |row| Ok((row.get::<_, i64>(0)?,row.get::<_,i64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for map in &maps {
+    let mut discovered = false;
+    for (map, user) in &maps {
+        let scope = Scope::load(db, *map, *user)?;
+        let inherited = match scope.connect(db, *map, from.id, to.id, true) {
+            Ok(roots) => roots,
+            Err(Error(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND, _)) => continue,
+            Err(e) => return Err(e),
+        };
         // A jump can start a disconnected chain. Only its endpoints are visited.
         let fields = LinkEdit {
             signature: String::new(),
@@ -2160,8 +2227,14 @@ pub fn discover_tracked_jump(
             Some(to),
             time,
         )?;
+        discovered = true;
+        if !inherited.is_empty() {
+            origins::set(db, *map, to.id, &inherited)?;
+        } else if !gate && !scope.restricted() {
+            origins::arrival(db, *map, from.id, to.id)?;
+        }
     }
-    Ok(!maps.is_empty())
+    Ok(discovered)
 }
 
 #[derive(Deserialize)]
@@ -2195,7 +2268,9 @@ pub async fn gate_available(
     let user = auth::user(&app, &headers).await?;
     let GatePair { a, b } = pair;
     app.db(move |db| {
-        access(db, map, user, Role::Member)?;
+        let scope = Scope::load(db, map, user)?;
+        scope.node(a, false)?;
+        scope.node(b, false)?;
         check_endpoints(db, map, a, b)
     })
     .await?;
@@ -2222,13 +2297,18 @@ pub async fn link_options(
     let GatePair { a, b } = pair;
     let (a, target) = app
         .db(move |db| {
-            access(db, map, user, Role::Member)?;
+            let scope = Scope::load(db, map, user)?;
+            scope.node(a, false)?;
             if a == b {
                 return Err(Error::BAD);
             }
             Ok((
                 map_endpoint(db, map, a)?.ok_or(Error::NOT_FOUND)?,
-                map_endpoint(db, map, b)?,
+                if scope.sees(b) {
+                    map_endpoint(db, map, b)?
+                } else {
+                    None
+                },
             ))
         })
         .await?;
@@ -2295,7 +2375,7 @@ pub async fn add_link(
         let user = auth::user(&app, &headers).await?;
         let (a, b) = (input.a, input.b);
         app.db(move |db| {
-            access(db, map, user, Role::Member)?;
+            Scope::load(db, map, user)?.connect(db, map, a, b, request.ensure_target)?;
             if request.ensure_target {
                 map_endpoint(db, map, a)?.ok_or(Error::NOT_FOUND)?;
                 Ok(())
@@ -2315,7 +2395,9 @@ pub async fn add_link(
     } else {
         None
     };
-    edit(app, headers, map, Role::Member, move |db, _| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        let inherited =
+            Scope::load(db, map, user)?.connect(db, map, input.a, input.b, target.is_some())?;
         let id = create_map_link(
             db,
             map,
@@ -2325,6 +2407,9 @@ pub async fn add_link(
             target.as_ref(),
             now(),
         )?;
+        if !inherited.is_empty() {
+            origins::set(db, map, input.b, &inherited)?;
+        }
         Ok((StatusCode::CREATED, Json(id)))
     })
     .await
@@ -2411,7 +2496,7 @@ pub async fn edit_link(
         let user = auth::user(&app, &headers).await?;
         let pair = app
             .db(move |db| {
-                access(db, map, user, Role::Member)?;
+                Scope::load(db, map, user)?.link(link, true)?;
                 db.query_row(
                     "SELECT a,b FROM visible_links WHERE map_id=? AND id=?",
                     (map, link),
@@ -2428,7 +2513,8 @@ pub async fn edit_link(
             .await?;
         pair.require_gate(&app).await?;
     }
-    edit(app, headers, map, Role::Member, move |db, _| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db,map,user)?.link(link,true)?;
         let result = match update {
             LinkUpdate::Settings(settings) => settings.save(db, map, link),
             LinkUpdate::Full(mut fields) => {
@@ -2459,7 +2545,8 @@ pub async fn remove_link(
     Path((map, link)): Path<(i64, i64)>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
-    edit(app, headers, map, Role::Member, move |db, _| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db, map, user)?.link(link, true)?;
         lifecycle::mark_cut(db, link, now())?;
         changed(db.execute(
             "DELETE FROM links WHERE map_id=?1 AND id=?2
@@ -2549,7 +2636,8 @@ pub async fn edit_passage_mass(
     headers: HeaderMap,
     Json(input): Json<PassageCorrection>,
 ) -> Api<StatusCode> {
-    edit(app, headers, map, Role::Member, move |db, _| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db, map, user)?.link(link, true)?;
         input.save(db, map, link, passage)
     })
     .await
@@ -2572,7 +2660,7 @@ pub async fn passages(
 ) -> Api<Json<Vec<Passage>>> {
     let user = auth::user(&app, &headers).await?;
     app.db(move |db| {
-        access(db,map,user,Role::Member)?;
+        Scope::load(db,map,user)?.link(link,false)?;
         check_link(db,map,link,true)?;
         rows(db,"SELECT id,character_name,ship,mass_t,outbound,observed_at,source,source='esi' AND NOT configured_mass
             FROM passages WHERE link_id=? ORDER BY id DESC LIMIT 100",
@@ -2587,7 +2675,8 @@ pub async fn add_passage(
     headers: HeaderMap,
     Json(input): Json<PassageInput>,
 ) -> Api<StatusCode> {
-    edit(app, headers, map, Role::Member, move |db, _| {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db,map,user)?.link(link,true)?;
         check_link(db,map,link,false)?;
         if !PASSAGE_MASS_T.contains(&input.mass_t) { return Err(Error::BAD); }
         let name = clean(&input.character_name,64,true)?;

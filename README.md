@@ -35,6 +35,23 @@ Memory was measured with `docker stats` in December 2026, with both mappers runn
 - **History.** Audit log, pilot activity ranking and restoring deleted systems.
 - **Characters.** Group alts by account and see who is online and where.
 
+## Free layout
+
+Right-click a pinned system and choose **Arrange chain**. Pick a tree direction to arrange its branches and keep new systems growing in that direction. Pins, shared junctions and other chains stay in place. Each chain's direction is saved in this browser.
+
+You can still drag individual cards. Changes to the tree can rearrange them again. Choose **Manual** to stop automatic arrangement and keep the current positions.
+
+## Guest access
+
+In **Map access**, select **Guest** for a character or corporation. A separate dialog opens where you can choose **No access**, **View** or **Edit** for each pinned chain. Use the gear beside the role to reopen it. Changes save immediately. New guests start with no chains. A personal role takes precedence over the corporation role. Removing it restores the corporation grant.
+
+- **View** includes the chain's systems, signatures, visible pilots, connections, passages and routes.
+- **Edit** also allows updates and exploration from that chain. A new system discovered by a guest inherits only the origins they can edit.
+- Shared systems use the highest permission across their origins. Editing a connection requires both endpoints and an editable common origin when one exists. Removing a system requires edit access to all its origins and neighbors.
+- Only members and administrators can open map-wide history, activity and deleted systems. Administrators manage pins, origins and grants.
+
+An unpinned chain loses its grants. A disconnected branch keeps its origins. For older maps, HOLR initially assigns reachable systems to the nearest pins by jump count, including ties. Review **Chain origins** in a system's context menu before inviting guests. The eye in the chain list only changes your own map display.
+
 ## Running locally
 
 You need Rust 1.90 or newer and a C compiler for the bundled SQLite.

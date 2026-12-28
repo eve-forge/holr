@@ -564,6 +564,28 @@ fn archive_detached_branch(db: &Connection, link: i64) -> Api<()> {
         _ => return Ok(()),
     };
     let systems = detached.into_iter().collect::<Vec<_>>();
+    // A guest's mass report may close the hole, but must not archive a
+    // neighboring branch that the reporting account cannot remove.
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE name='event_actor')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let account:Option<i64>=db.query_row("SELECT m.user_id FROM event_actor e JOIN visible_members m ON m.map_id=?1
+            WHERE m.role='guest' AND (m.user_id=e.id OR EXISTS(
+                SELECT 1 FROM map_tracking t WHERE t.map_id=?1 AND t.shared_by=m.user_id AND t.character_id=e.id)) LIMIT 1",
+            [map],|r|r.get(0)).optional()?;
+        if let Some(user) = account {
+            let scope = super::Scope::load(db, map, user)?;
+            match scope.delete(db, map, &systems) {
+                Err(crate::Error(
+                    axum::http::StatusCode::FORBIDDEN | axum::http::StatusCode::NOT_FOUND,
+                    _,
+                )) => return Ok(()),
+                result => result?,
+            }
+        }
+    }
     let batch = super::archive_nodes(db, map, None, &systems)?;
     db.execute(
         "INSERT INTO mass_deletions(deletion_id,link_id) VALUES(?,?)",

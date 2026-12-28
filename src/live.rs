@@ -27,6 +27,7 @@ enum Room {
 #[derive(Clone)]
 struct Rally {
     map: i64,
+    system: i64,
     client: Option<u32>,
     message: Message,
 }
@@ -107,7 +108,7 @@ impl Hub {
     fn publish_rallies(&self, db: &Connection) -> rusqlite::Result<()> {
         let mut events = db.prepare_cached(
             "SELECT r.map_id,r.client,json_object('type','rally','map',r.map_id,'map_name',m.name,
-                    'system',r.system_id,'name',n.name,'actor',r.actor,'active',r.active)
+                    'system',r.system_id,'name',n.name,'actor',r.actor,'active',r.active),r.system_id
              FROM live_rallies r CROSS JOIN maps m CROSS JOIN nodes n
              WHERE m.id=r.map_id AND n.map_id=r.map_id AND n.system_id=r.system_id
              ORDER BY r.rowid",
@@ -118,6 +119,7 @@ impl Hub {
             pending = true;
             let rally = Rally {
                 map: row.get(0)?,
+                system: row.get(3)?,
                 client: row.get(1)?,
                 message: Message::Text(row.get::<_, String>(2)?.into()),
             };
@@ -146,7 +148,7 @@ pub struct Topics {
 async fn allowed(app: &App, headers: &HeaderMap, map: Option<i64>) -> Api<i64> {
     let user = auth::user(app, headers).await?;
     if let Some(map) = map {
-        app.db(move |db| maps::access(db, map, user, maps::Role::Member))
+        app.db(move |db| maps::access(db, map, user, maps::Role::Guest))
             .await?;
     }
     Ok(user)
@@ -192,6 +194,9 @@ async fn stream(
     mut account: Subscription,
     mut map: Option<Subscription>,
 ) {
+    let Room::Account(id) = account.room else {
+        return;
+    };
     let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
     heartbeat.tick().await;
     let mut awaiting_pong = false;
@@ -207,7 +212,10 @@ async fn stream(
             event = account.rallies.recv() => {
                 let Ok(rally) = event else { continue };
                 if rally.client.is_some() && rally.client == topics.client { continue; }
-                check_map = Some(rally.map);
+                let map=rally.map;
+                let system=rally.system;
+                if app.db(move |db| maps::permissions::Scope::load(db,map,id)?.node(system,false)).await.is_err() {continue;}
+                check_map = Some(map);
                 rally.message
             }
             _=heartbeat.tick()=> {
@@ -1178,6 +1186,80 @@ mod tests {
                 .await
                 .is_err()
         );
+        // A guest has a distinct representation even when an administrator
+        // has already populated the shared cache for the same revision.
+        assert_eq!(member("guest").await.unwrap().status(), 204);
+        assert_eq!(patch(json!({"pinned":true})).await.unwrap().status(), 204);
+        let change = |actor, permission: &str| {
+            request(actor, "PUT", "maps/1/chain-access")
+                .json(&json!({"id":2,"kind":"character","origin":31001181,"permission":permission}))
+                .send()
+        };
+        let read = |actor| request(actor, "GET", "maps/1").send();
+        assert_eq!(change(2, "edit").await.unwrap().status(), 403);
+        assert_eq!(change(1, "view").await.unwrap().status(), 204);
+        let full = read(1)
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        let guest = read(2).await.unwrap();
+        let before = guest.headers()[header::ETAG].clone();
+        let limited = guest.json::<serde_json::Value>().await.unwrap();
+        assert!(
+            limited["nodes"].as_array().unwrap().len() < full["nodes"].as_array().unwrap().len()
+        );
+        assert_eq!(
+            read(1)
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap(),
+            full
+        );
+        assert_eq!(
+            change_system(2, 31001181, json!({"label":"blocked"}))
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(change(1, "edit").await.unwrap().status(), 204);
+        assert_eq!(
+            change_system(2, 31001181, json!({"label":"visible"}))
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        assert_eq!(change(1, "none").await.unwrap().status(), 204);
+        let revoked = request(2, "GET", "maps/1")
+            .header(header::IF_NONE_MATCH, before)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        for field in ["nodes", "links", "pilots", "chain_order"] {
+            assert_eq!(revoked[field], json!([]));
+        }
+        assert_eq!(
+            patch(json!({"rally":true,"rally_client":1}))
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        // The account tab can receive a list invalidation, never the private ping.
+        let _ = tokio::time::timeout(Duration::from_millis(100), async {
+            while let Some(frame) = other.next().await {
+                assert_eq!(frame.unwrap().to_text().unwrap(), "list");
+            }
+        })
+        .await;
         assert_eq!(member("admin").await.unwrap().status(), 204);
         assert_eq!(
             request(2, "DELETE", "maps/1")
