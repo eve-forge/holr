@@ -194,6 +194,8 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("В панели системы рядом со статиками показана их общая масса."),
+    t("Хвосты букв в названиях систем больше не обрезаются."),
     t("В настройке темы, раздел «Фракции», можно включить заливку систем империй: картинку, как в Wanderer, или свой цвет."),
     t("Shattered-системы отмечены фиолетовым значком над карточкой."),
     t("Если в настройках карты включено удаление пустых веток, оно срабатывает и для истёкших дыр. Ветки с пилотами и отрезанные вручную остаются на карте."),
@@ -2803,6 +2805,9 @@ function renderSystem(node, heading, body) {
         badge.style.color = systemClassInk[target] || "";
         exit.append(badge);
       }
+      const mass = elem("small", "", compactTonnes(state.statics.mass[code]));
+      mass.title = t("Общая масса");
+      exit.append(mass);
       exits.append(exit);
     }
     detail(t("Статики"), exits);

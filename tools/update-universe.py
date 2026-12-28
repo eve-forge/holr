@@ -134,6 +134,7 @@ def main():
     used = sorted({code for codes in statics["systems"].values() for code in codes})
     statics["types"] = {code: [c.upper() for c in rules[code]["to"]] for code in used}
     statics["shattered"] = all_shattered
+    statics["mass"] = {code: rules[code]["total_mass_t"] for code in used}
 
     rows = ",\n".join(f'    "{code}": {compact(rule)}' for code, rule in sorted(rules.items()))
     outputs = {
