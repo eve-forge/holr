@@ -71,6 +71,21 @@ struct Catalog {
     sorted: Vec<System>,
     names: Vec<String>,
     by_id: HashMap<i64, usize>,
+    empires: HashMap<i64, &'static str>,
+}
+
+// Regions of the four empires. Derelik and Khanid belong to Amarr vassals.
+fn region_empire(region: i64) -> Option<&'static str> {
+    match region {
+        10_000_001 | 10_000_020 | 10_000_036 | 10_000_038 | 10_000_043 | 10_000_049
+        | 10_000_052 | 10_000_054 | 10_000_065 | 10_000_067 => Some("amarr"),
+        10_000_002 | 10_000_016 | 10_000_033 | 10_000_069 => Some("caldari"),
+        10_000_032 | 10_000_037 | 10_000_044 | 10_000_048 | 10_000_064 | 10_000_068 => {
+            Some("gallente")
+        }
+        10_000_028 | 10_000_030 | 10_000_042 => Some("minmatar"),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -372,6 +387,7 @@ impl Eve {
                     by_id: systems.iter().enumerate().map(|(i, s)| (s.id, i)).collect(),
                     names: systems.iter().map(|s| s.name.to_lowercase()).collect(),
                     sorted: systems,
+                    empires: HashMap::new(),
                 }),
             )
             .await;
@@ -463,6 +479,10 @@ impl Eve {
                 )?;
                 let regions: HashMap<_, _> =
                     regions.into_iter().map(|r| (r.id, r.wh_class)).collect();
+                let empires = systems
+                    .iter()
+                    .filter_map(|s| Some((s.id, region_empire(s.region)?)))
+                    .collect();
                 let mut sorted: Vec<_> = systems
                     .into_iter()
                     .map(|s| {
@@ -498,6 +518,7 @@ impl Eve {
                     sorted,
                     names,
                     by_id,
+                    empires,
                 }))
             })
             .await
@@ -1137,6 +1158,24 @@ impl Catalog {
 }
 
 #[test]
+fn empire_regions_have_a_faction() {
+    // The Forge, Khanid, Placid, Heimatar, Syndicate, Pochven and Exordium.
+    let regions = [
+        10_000_002, 10_000_049, 10_000_048, 10_000_030, 10_000_041, 10_000_070, 10_001_004,
+    ];
+    let expected = [
+        Some("caldari"),
+        Some("amarr"),
+        Some("gallente"),
+        Some("minmatar"),
+        None,
+        None,
+        None,
+    ];
+    assert_eq!(regions.map(region_empire), expected);
+}
+
+#[test]
 fn system_search_ranks_exact_then_prefix_then_infix() {
     let names = ["ajita", "j155650", "jita", "jitan", "xjita"].map(String::from);
     let catalog = Catalog {
@@ -1152,6 +1191,7 @@ fn system_search_ranks_exact_then_prefix_then_infix() {
             .collect(),
         names: names.into(),
         by_id: HashMap::from([(102, 2)]),
+        empires: HashMap::new(),
     };
     let ids = |q| {
         catalog

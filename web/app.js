@@ -3,6 +3,8 @@ import { bindCamera, branchKey, branchTarget, cameraBindings, cameraDrag, camera
   detachedMembers, hideChains, placementLinks, dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
 
 import { ships } from "./ships.js";
+import { cleanOption, cleanThemeName, computedColor, isLight, normalizeColor, optionsFor, palettes, parseTheme, readTheme,
+  themeColors, themeFile, themeFileName, themeGroups, themeOptions } from "./themes.js";
 import { assumedAu, routePilot, shipValues, shipMass, shipSettings, indexHoles, routeWarnings, travelTime,
   routeDuration, routeArrival, routeLegLabels, routeEntrances, waypointIds } from "./travel.js";
 
@@ -30,15 +32,12 @@ const statusColors = { home: "var(--home)", safe: "var(--safe)", looking: "var(-
   caution: "var(--caution)", target: "var(--target)", danger: "var(--danger)" };
 const securityName = { HS: t("Хайсек"), LS: t("Лоусек"), NS: t("Нульсек"), POCH: t("Почвень") };
 const systemClassInk = { C1: "var(--c1)", C2: "var(--c2)", C3: "var(--c3)", C4: "var(--c4)", C5: "var(--c5)",
-  C6: "var(--c6)", HS: "var(--hs)", LS: "var(--ls)", NS: "var(--ns)", POCH: "var(--poch)", K: "var(--subtle)" };
-// Wanderer default map palette (eve-common-variables.scss).
-const weatherColors = { "Black Hole": "#1b1b1b", "Cataclysmic Variable": "#ffea90",
-  Magnetar: "#f058f8", Pulsar: "#40aef5", "Red Giant": "#fd3c3c", "Wolf-Rayet": "#ef7843" };
-// EVE security colors indexed by the displayed rating in tenths. Nullsec uses index 0.
-const securityBadgeColors = [
-  "#8d3163", "#731f1f", "#bb1116", "#ce440f", "#dc6c06", "#f5ff83",
-  "#71e754", "#60dba3", "#4ecef8", "#399aeb", "#2c75e1",
-];
+  C6: "var(--c6)", HS: "var(--hs)", LS: "var(--ls)", NS: "var(--ns)", POCH: "var(--poch)", K: "var(--subtle)",
+  Thera: "var(--thera)", C12: "var(--thera)", C13: "var(--c13)",
+  ...Object.fromEntries([14, 15, 16, 17, 18].map(number => ["C" + number, "var(--drifter)"])) };
+const weatherColors = { "Black Hole": "var(--effect-black-hole)", "Cataclysmic Variable": "var(--effect-cataclysmic)",
+  Magnetar: "var(--effect-magnetar)", Pulsar: "var(--effect-pulsar)", "Red Giant": "var(--effect-red-giant)",
+  "Wolf-Rayet": "var(--effect-wolf-rayet)" };
 const number = new Intl.NumberFormat(locale());
 const twoDecimals = new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 });
 const formatTonnes = (value) => value == null ? "—" : number.format(value) + t(" т");
@@ -195,11 +194,11 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
-    t("Ветви сохраняют место на карте после разрыва. Счётчик рядом с цепочкой показывает число оторванных систем."),
-    t("В меню системы откройте «Принадлежность», чтобы включить её сразу в несколько цепочек."),
-    t("В доступе к карте назначьте гостя и выберите для каждой цепочки, может ли он её видеть или редактировать."),
-    t("Скрывайте цепочки глазком в списке. Если ваш персонаж окажется в скрытой цепочке, она подсветится."),
-    t("В свободной раскладке нажмите правой кнопкой на закреплённую систему и выберите «Разложить цепочку». Новые ветви будут расти в выбранную сторону."),
+    t("Новые связи сразу получают статус Fresh. Прежние связи без статуса массы тоже стали Fresh."),
+    t("Прыжок через дыру появляется на карте заметно быстрее, обычно за несколько секунд."),
+    t("В настройках отображения карты нажмите «Настроить цвета», чтобы изменить любой цвет, фон и форму карточек. Темы можно экспортировать и импортировать."),
+    t("Добавлена палитра Wanderer с цветами и фоном его карты."),
+    t("Включите «Цвета фракций», чтобы подкрасить системы Амарр, Калдари, Галлент и Минматар."),
   ]) list.append(elem("li", "", note));
   openDialog(t("Что нового") + " · HOLR " + releaseNotes.textContent, { child: list });
 });
@@ -1216,7 +1215,7 @@ async function loadKspace() {
     // Keep the last reading across temporary ESI errors, but never indefinitely.
     for (const id of ids) {
       const old = state.kspace.get(id);
-      state.kspace.set(id, { ...(old?.ended * 1000 > now - 7200000 ? old : {}), refreshAt: now + 60000 });
+      state.kspace.set(id, { ...(old?.ended * 1000 > now - 7200000 ? old : { faction: old?.faction }), refreshAt: now + 60000 });
     }
     queueDraw();
   } finally {
@@ -5485,32 +5484,278 @@ const massStyle = (mass) => mass === "critical" ? "critical" : mass === "reduced
   : mass === "fresh" ? "stable" : "unknown";
 const linkShipSize = (link) => link.kind === "medium" ? "medium" : (wormholeCode(link.code) && shipSizeByMass[link.max_jump_t])
   || (link.kind === "unknown" ? shipSizeByMass[link.max_jump_t] : link.kind);
-// Canvas doesn't resolve CSS variables. Cache the drawing colors until the palette changes.
-function applyPalette(name) {
+// Themes are kept in this browser. A custom theme stores its base palette and
+// the colors and options that differ from it.
+const themeStorage = "holr.themes";
+const inkKeys = ["star", "star-bright", "orbit", "orbit-active", "gate", "gate-active", "gate-dash",
+  "background", "pane", "surface", "text", "cyan", "danger", "amber", "on-accent", "focus", "route", "badge", "strong-line",
+  "choice-expiry", "choice-eol", "choice-normal", "choice-short", "choice-critical",
+  "time-stable", "time-eol", "time-critical", "time-unknown", "mass-stable", "mass-eol", "mass-critical", "mass-unknown",
+  "frigate", "badge-ink", "save-mass", "size-frigate", "size-medium", "size-heavy", "size-capital"];
+let mapInk, themeStyle;
+
+function savedThemes() {
+  try {
+    return JSON.parse(localStorage.getItem(themeStorage) || "[]")
+      .filter(theme => /^custom-\w+$/.test(theme?.id)).map(theme => ({ ...readTheme(theme), id: theme.id }));
+  } catch { return []; }
+}
+
+let customThemes = savedThemes();
+const builtInTheme = id => ({ id, base: id, name: palettes[id].name, colors: {}, options: {} });
+const findTheme = id => customThemes.find(theme => theme.id === id) || builtInTheme(Object.hasOwn(palettes, id) ? id : "holr");
+const isCustom = theme => customThemes.includes(theme);
+let activeTheme = findTheme(localStorage.getItem("holr.palette"));
+
+// Another tab may have saved its own themes, so only this one is replaced.
+function saveTheme(theme, removed = false) {
+  const themes = savedThemes();
+  const index = themes.findIndex(item => item.id === theme.id);
+  if (removed) themes.splice(index, index < 0 ? 0 : 1);
+  else if (index < 0) themes.push(theme);
+  else themes[index] = theme;
+  customThemes = themes;
+  try { localStorage.setItem(themeStorage, JSON.stringify(themes)); }
+  catch { notify(t("Браузер не сохранил тему. Экспортируйте её в файл.")); }
+}
+
+// Canvas doesn't resolve CSS variables. Cache the drawing colors until the theme changes.
+function applyTheme(theme = activeTheme) {
   const root = document.documentElement;
-  root.dataset.palette = name;
+  root.dataset.palette = theme.base;
+  for (const key of themeColors) {
+    if (theme.colors[key]) root.style.setProperty("--" + key, theme.colors[key]);
+    else root.style.removeProperty("--" + key);
+  }
+  themeStyle = optionsFor(theme);
+  root.dataset.security = themeStyle.security;
+  root.style.setProperty("--card-corner", themeStyle.corners);
+  const light = theme.colors.pane && isLight(theme.colors.pane);
+  root.style.colorScheme = theme.colors.pane ? (light ? "light" : "dark") : "";
+  if (theme.colors.pane) root.style.setProperty("--text-shadow", light ? "none" : "0 1px 0 #000a");
+  else root.style.removeProperty("--text-shadow");
   const styles = getComputedStyle(root);
   const read = key => styles.getPropertyValue("--" + key).trim();
   document.querySelector('meta[name="theme-color"]').content = read("bar");
-  const keys = ["star", "star-bright", "orbit", "orbit-active", "gate", "gate-active", "gate-dash",
-    "background", "pane", "surface", "text", "cyan", "danger", "amber", "on-accent", "focus", "route", "badge", "strong-line",
-    "choice-expiry", "choice-eol", "choice-normal", "choice-short", "choice-critical",
-    "time-stable", "time-eol", "time-critical", "time-unknown", "mass-stable", "mass-eol", "mass-critical", "mass-unknown"];
-  return Object.fromEntries(keys.map(key => [key, read(key)]));
-}
-
-const palettes = [...$("palettes").querySelectorAll("input")];
-for (const radio of palettes) radio.dataset.palette = radio.value;
-const savedPalette = localStorage.getItem("holr.palette");
-const initialPalette = palettes.find(radio => radio.value === savedPalette) || palettes[0];
-initialPalette.checked = true;
-let mapInk = applyPalette(initialPalette.value);
-$("palettes").addEventListener("change", ({ target }) => {
-  mapInk = applyPalette(target.value);
-  localStorage.setItem("holr.palette", target.value);
+  mapInk = Object.fromEntries(inkKeys.map(key => [key, read(key)]));
   if (view.plane) starfield(groundContext, view.plane.width, view.plane.height);
   queueDraw();
+}
+
+// Resolve derived colors to plain hex for the editor and for theme files.
+function themeValues() {
+  const probe = elem("i");
+  document.body.append(probe);
+  const styles = getComputedStyle(probe);
+  const values = {};
+  for (const key of themeColors) {
+    probe.style.color = `var(--${key})`;
+    values[key] = computedColor(styles.color) || "#000000";
+  }
+  probe.remove();
+  return values;
+}
+
+function selectTheme(theme) {
+  activeTheme = theme;
+  localStorage.setItem("holr.palette", theme.id);
+  applyTheme();
+  renderPalettes();
+  if ($("dialog-body").querySelector(".theme-editor")) openThemeEditor();
+}
+
+function renderPalettes() {
+  const customize = $("customize-theme");
+  for (const label of $("palettes").querySelectorAll("label")) label.remove();
+  for (const theme of [...Object.keys(palettes).map(builtInTheme), ...customThemes]) {
+    const radio = input(theme.id, { type: "radio", name: "palette", checked: theme.id === activeTheme.id });
+    radio.dataset.palette = theme.base;
+    for (const key of ["pane", "cyan"]) if (theme.colors[key]) radio.style.setProperty("--" + key, theme.colors[key]);
+    const label = elem("label");
+    label.title = isCustom(theme) ? theme.name : palettes[theme.id].title || "";
+    label.append(radio, elem("span", "", theme.name));
+    $("palettes").append(label);
+  }
+  $("palettes").append(customize);
+  $("faction-tint").checked = factionTint();
+}
+
+// Wanderer paints empire space by default. An explicit choice wins in every theme.
+function factionTint() {
+  const saved = localStorage.getItem("holr.factions");
+  return saved ? saved === "on" : activeTheme.base === "wanderer";
+}
+
+function newTheme(source) {
+  const names = new Set([...Object.values(palettes), ...customThemes].map(theme => theme.name));
+  const stem = source.name.replace(/ \d+$/, "").slice(0, 36);
+  let name = source.name;
+  for (let number = 2; names.has(name); number++) name = stem + " " + number;
+  return { id: "custom-" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36), base: source.base, name,
+    colors: { ...source.colors }, options: { ...source.options } };
+}
+
+// The first change to a built-in palette continues in a copy of it.
+function editTheme(change) {
+  const theme = isCustom(activeTheme) ? activeTheme : newTheme(activeTheme);
+  themePreview = null;
+  change(theme);
+  saveTheme(theme);
+  activeTheme = findTheme(theme.id);
+  localStorage.setItem("holr.palette", theme.id);
+  applyTheme();
+  renderPalettes();
+  $("dialog-body").querySelector(".theme-editor")?.dispatchEvent(new Event("theme-change"));
+}
+
+async function importTheme(file) {
+  if (file.size > 65536) throw new Error(t("Это не файл темы HOLR."));
+  const theme = newTheme(parseTheme(await file.text()));
+  // Drop what the base already has, so derived colors keep following it.
+  applyTheme(builtInTheme(theme.base));
+  const base = themeValues();
+  applyTheme();
+  const options = optionsFor({ base: theme.base });
+  for (const key of Object.keys(theme.colors)) if (theme.colors[key] === base[key]) delete theme.colors[key];
+  for (const key of Object.keys(theme.options)) if (theme.options[key] === options[key]) delete theme.options[key];
+  saveTheme(theme);
+  selectTheme(findTheme(theme.id));
+  notify(t("Тема добавлена: ") + theme.name);
+}
+
+function exportTheme() {
+  const link = elem("a");
+  link.href = URL.createObjectURL(new Blob([themeFile(activeTheme, themeValues())], { type: "application/json" }));
+  link.download = themeFileName(activeTheme.name);
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function deleteTheme() {
+  const theme = activeTheme;
+  saveTheme(theme, true);
+  selectTheme(builtInTheme(theme.base));
+  notify(t("Тема удалена: ") + theme.name, () => {
+    saveTheme(theme);
+    selectTheme(findTheme(theme.id));
+  });
+}
+
+function openThemeEditor() {
+  const previous = $("dialog").open && $("dialog-body").querySelector(".theme-editor");
+  const opened = new Set(previous ? [...previous.querySelectorAll("details[open]")].map(group => group.dataset.group) : ["0"]);
+  const editor = elem("div", "theme-editor");
+  const name = input("", { maxLength: 40, autocomplete: "off" });
+  name.setAttribute("aria-label", t("Название темы"));
+  name.addEventListener("change", () => {
+    const value = cleanThemeName(name.value);
+    if (value && value !== activeTheme.name) editTheme(theme => { theme.name = value; });
+    else name.value = activeTheme.name;
+  });
+  const file = input("", { type: "file", accept: ".json,application/json", hidden: true });
+  file.addEventListener("change", () => {
+    const [chosen] = file.files;
+    file.value = "";
+    if (chosen) importTheme(chosen).catch(error => notify(error.message));
+  });
+  const actions = elem("div", "theme-actions");
+  const remove = button(t("Удалить"), "button small danger", deleteTheme);
+  actions.append(button(t("Импорт"), "button small", () => file.click()), button(t("Экспорт"), "button small", exportTheme), remove);
+  editor.append(name, actions, file);
+
+  const syncs = [];
+  const group = (index, title, rows) => {
+    const details = elem("details");
+    details.dataset.group = index;
+    details.open = opened.has(String(index));
+    const body = elem("div", "theme-rows");
+    body.append(...rows);
+    details.append(elem("summary", "", title), body);
+    editor.append(details);
+  };
+  const resetButton = (label, kind, key) => {
+    const reset = button("↺", "theme-reset", () => editTheme(theme => { delete theme[kind][key]; }));
+    reset.title = t("Вернуть как в основе");
+    reset.setAttribute("aria-label", reset.title + " · " + label);
+    syncs.push(() => { reset.style.visibility = Object.hasOwn(activeTheme[kind], key) ? "" : "hidden"; });
+    return reset;
+  };
+  const colorRow = ([key, label]) => {
+    const row = elem("div", "theme-row");
+    const picker = input("#000000", { type: "color" });
+    const hex = input("", { className: "theme-hex", maxLength: 9, spellcheck: false, autocomplete: "off" });
+    picker.setAttribute("aria-label", label);
+    hex.setAttribute("aria-label", label + " · HEX");
+    const set = color => editTheme(theme => { theme.colors[key] = color; });
+    // The picker has no opacity, so keep what the hex field says.
+    picker.addEventListener("input", () => {
+      hex.value = picker.value + (normalizeColor(hex.value) || "").slice(7);
+      previewColor(key, hex.value);
+    });
+    picker.addEventListener("change", () => set(hex.value));
+    hex.addEventListener("input", () => hex.setAttribute("aria-invalid", String(!normalizeColor(hex.value))));
+    hex.addEventListener("change", () => {
+      const color = normalizeColor(hex.value);
+      if (color) set(color);
+      else editor.dispatchEvent(new Event("theme-change"));
+    });
+    syncs.push(values => {
+      picker.value = values[key].slice(0, 7);
+      hex.value = values[key];
+      hex.setAttribute("aria-invalid", "false");
+    });
+    row.append(elem("span", "", label), picker, hex, resetButton(label, "colors", key));
+    return row;
+  };
+  const optionRow = ([key, option]) => {
+    const row = elem("div", "theme-row option");
+    const control = option.values ? choose(option.values) : input("", { type: "range", min: option.min, max: option.max });
+    control.setAttribute("aria-label", option.name);
+    control.addEventListener(option.values ? "change" : "input", () => {
+      const value = cleanOption(key, option.values ? control.value : control.valueAsNumber);
+      if (value !== null) editTheme(theme => { theme.options[key] = value; });
+    });
+    syncs.push(() => { control.value = themeStyle[key]; });
+    row.append(elem("span", "", option.name), control, resetButton(option.name, "options", key));
+    return row;
+  };
+  themeGroups.forEach(({ name: title, colors }, index) => {
+    group(index, title, Object.entries(colors).map(colorRow));
+    if (!index) group("shape", t("Форма"), Object.entries(themeOptions).map(optionRow));
+  });
+  const sync = () => {
+    const values = themeValues();
+    for (const update of syncs) update(values);
+    if (document.activeElement !== name) name.value = activeTheme.name;
+    remove.hidden = !isCustom(activeTheme);
+  };
+  editor.addEventListener("theme-change", sync);
+  if (previous) previous.replaceWith(editor);
+  else openDialog(t("Настройка темы"), { child: editor, floating: true });
+  sync();
+}
+
+// A color picker reports every movement. Show it once per frame and save the final color.
+let themePreview = null;
+function previewColor(key, color) {
+  if (!themePreview) requestAnimationFrame(() => {
+    if (themePreview) applyTheme(themePreview);
+    themePreview = null;
+  });
+  themePreview = { ...activeTheme, colors: { ...activeTheme.colors, [key]: color } };
+}
+
+$("palettes").addEventListener("change", ({ target }) => selectTheme(findTheme(target.value)));
+$("customize-theme").addEventListener("click", () => {
+  $("viewport-settings").hidePopover();
+  openThemeEditor();
 });
+$("faction-tint").addEventListener("change", ({ target }) => {
+  localStorage.setItem("holr.factions", target.checked ? "on" : "off");
+  queueDraw();
+});
+applyTheme();
+renderPalettes();
 
 function mapScene() {
   if (!state.layout) return null;
@@ -5703,6 +5948,12 @@ function stroke(path, ink, width = 1, dashes = []) {
 
 function starfield(ctx, width, height) {
   ctx.clearRect(0, 0, width, height);
+  if (themeStyle.pattern === "none") return;
+  if (themeStyle.pattern === "dots") {
+    ctx.fillStyle = mapInk.star;
+    for (let y = 7; y < height; y += 15) for (let x = 7; x < width; x += 15) ctx.fillRect(x, y, 1, 1);
+    return;
+  }
   for (let y = 17; y < height; y += 31) {
     for (let x = 16; x < width; x += 31) {
       const hash = ((x * 73856093) ^ (y * 19349663)) >>> 0;
@@ -5891,7 +6142,7 @@ function draw() {
       stroke([view.scene.points.get(parent), preview.point], mapInk.cyan, 2 / scale, [5 / scale, 4 / scale]);
       context.beginPath();
       context.roundRect(x - cardWidth * size / 2, y - cardHeight * size / 2,
-        cardWidth * size, cardHeight * size, 10 * size);
+        cardWidth * size, cardHeight * size, themeStyle.corners * size);
       context.fillStyle = mapInk.surface;
       context.fill();
       context.stroke();
@@ -5977,11 +6228,12 @@ function drawEdge(link, active = false) {
   if (gate) {
     context.globalAlpha = Math.min(1, Math.max(active ? .88 : .66, .64 + .36 * edgeZoom));
     stroke(edge, active ? mapInk["gate-active"] : mapInk.gate, bodyWidth / view.scale);
-    stroke(edge, mapInk["gate-dash"], width / view.scale, [2, 6]);
+    stroke(edge, mapInk["gate-dash"], width / view.scale, themeStyle.gates === "solid" ? [] : [2, 6]);
     context.globalAlpha = 1;
   } else {
     stroke(edge, mapInk["time-" + timeStyle(link.lifetime)], bodyWidth / view.scale);
-    stroke(edge, mapInk["mass-" + massStyle(link.mass_state)], width / view.scale);
+    const own = themeStyle.frigates === "own" && linkShipSize(link) === "frigate";
+    stroke(edge, own ? mapInk.frigate : mapInk["mass-" + massStyle(link.mass_state)], width / view.scale);
   }
 }
 
@@ -6086,7 +6338,7 @@ function placeLinkAlert(segment, box, diameter, clear) {
   }
 }
 
-function drawLinkWarning(link, warning, sizeWidth) {
+function drawLinkWarning(link, warning, sizeWidth, sizeInk) {
   const { box, time, timeWidth, mass, massWidth, iconWidth } = warning;
   const start = box.left + sizeWidth;
   context.strokeStyle = mapInk["strong-line"];
@@ -6094,7 +6346,7 @@ function drawLinkWarning(link, warning, sizeWidth) {
   context.stroke();
   context.clip();
   if (sizeWidth) {
-    context.fillStyle = mapInk.badge;
+    context.fillStyle = sizeInk;
     context.fillRect(box.left, box.top, sizeWidth, box.bottom - box.top);
   }
   if (time && mass) {
@@ -6145,10 +6397,11 @@ function drawLinkBadge(segment, fontSize, segments) {
   context.save();
   context.beginPath();
   context.roundRect(box.left, box.top, box.right - box.left, box.bottom - box.top, 5);
-  context.fillStyle = warning ? mapInk.surface : mapInk.badge;
+  const sizeInk = mapInk[label ? "size-" + size : "save-mass"];
+  context.fillStyle = warning ? mapInk.surface : sizeInk;
   context.fill();
-  if (warning) drawLinkWarning(link, warning, sizeWidth);
-  context.fillStyle = mapInk["on-accent"];
+  if (warning) drawLinkWarning(link, warning, sizeWidth, sizeInk);
+  context.fillStyle = mapInk["badge-ink"];
   const center = warning ? box.left + sizeWidth / 2 : box.x;
   const dx = stacked ? 0 : offset, dy = stacked ? offset : 0;
   if (link.save_mass) drawMassLock(center - dx, box.y - dy, fontSize);
@@ -6310,8 +6563,8 @@ function mapSystemPrefix(node) {
   if (!hasSecurityRating(node)) return mapClassLabel(node.class);
   const step = Math.round(node.security * 10) || (node.security > 0 ? 1 : 0);
   const badge = elem("span", "map-card-security", (step / 10).toFixed(1));
-  badge.style.backgroundColor = securityBadgeColors[Math.max(0, step)];
-  badge.style.color = step >= 4 ? "#000" : "#fff";
+  badge.style.setProperty("--sec", `var(--sec-${Math.max(0, step)})`);
+  badge.classList.toggle("bright", step >= 4);
   return badge;
 }
 
@@ -6391,6 +6644,8 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
   const nameSize = Math.max(7, Math.round(Math.max(systemMarkerSize * zoom, Math.min(12, 22 * zoom))));
   const tagFontSize = Math.max(9, Math.round(12.5 * zoom));
   const tagHeight = Math.max(19, (tagFontSize + 4) / zoom);
+  const gradient = themeStyle.statuses === "gradient";
+  const tinted = factionTint();
   for (const [index, node] of nodes.entries()) {
     const point = view.scene.points.get(node.id);
     const screen = toScreen(point);
@@ -6461,17 +6716,21 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
     }
 
     const statusInk = statusColors[node.status];
-    const ink = statusInk || (active || node.pinned ? "var(--card-pinned)" : "var(--card-border)");
-    const fill = statusInk ? `var(--${node.status}-bg)` : active ? "var(--card-active)" : "var(--card)";
+    const statusLine = statusInk && `var(--${node.status}-line)`;
+    const ink = statusLine || (active || node.pinned ? "var(--card-pinned)" : "var(--card-border)");
+    const fill = statusInk && !gradient ? `var(--${node.status}-bg)` : active ? "var(--card-active)" : "var(--card)";
     const opacity = point.opacity ?? 1;
     const outline = active || statusInk ? Math.min(5, Math.max(1.7, 1.2 / zoom)) : 1;
-
-
+    const wash = statusInk && gradient ? `linear-gradient(${node.status === "home" ? 45 : 275}deg, ${
+      fade(`var(--${node.status}-bg)`, opacity)}, ${node.status === "looking" ? fade("var(--looking-end)", opacity) : "transparent"})` : "none";
+    const faction = tinted && state.kspace.get(node.id)?.faction;
+    const tint = faction ? `linear-gradient(100deg, transparent 25%, ${fade(`var(--faction-${faction})`, .45 * opacity)})` : "none";
     const style = [
       "left:" + left + "px", "top:" + top + "px", "z-index:" + (pointer?.manual?.ids.has(node.id) ? nodes.length : index),
       "--card-unit:" + zoom + "px", "--card-name-size:" + nameSize + "px",
       "--card-caption-size:" + Math.max(7, Math.round(nameSize * .875)) + "px",
       "--card-bg:" + fade(fill, opacity), "--card-ink:" + fade(ink, Math.max(.65, opacity)),
+      "--card-wash:" + wash, "--card-tint:" + tint,
       "--card-outline:" + outline * zoom + "px",
       "--card-tag-height:" + tagHeight * zoom + "px", "--card-tag-font:" + tagFontSize + "px",
       "--card-tag-left:" + tagOffset + "px",
@@ -6481,8 +6740,8 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
     ].join(";");
     if (style !== card.geometry) {
       card.geometry = style;
-      card.element.style.cssText = style + ";--card-status:" + (statusInk || "transparent")
-        + ";--card-tag-ink:" + (statusInk || "var(--card-border)") + ";--card-k162-ink:" + (statusInk || "var(--muted)");
+      card.element.style.cssText = style + ";--card-status:" + (gradient ? "transparent" : statusLine || "transparent")
+        + ";--card-tag-ink:" + (statusLine || "var(--card-border)") + ";--card-k162-ink:" + (statusInk || "var(--muted)");
     }
     card.element.toggleAttribute("data-route", Boolean(state.routePreview?.nodes.has(node.id)));
     if (active) card.element.dataset.selected = "single";

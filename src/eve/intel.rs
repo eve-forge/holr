@@ -218,6 +218,8 @@ fn nearby(start: i64, gates: &GateGraph, counts: &Counts) -> Nearby {
 #[derive(Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    faction: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     alliance: Option<Option<String>>,
     ended: Option<i64>,
     npc: Option<u32>,
@@ -241,6 +243,7 @@ fn summary(
     });
     let kills = |hour: &Hour| hour.counts.get(&id).copied().unwrap_or(0);
     Summary {
+        faction: None,
         alliance: owners.get(&id).cloned(),
         ended: current.map(|h| h.ended),
         npc: current.map(kills),
@@ -259,11 +262,12 @@ pub async fn systems(
         return Err(Error::BAD);
     }
     let eve = &app.eve;
-    let (claims, gates) = tokio::join!(
+    let (claims, gates, catalog) = tokio::join!(
         eve.intel.owners.get_with((), async {
             Arc::new(owners(eve).await.unwrap_or_default())
         }),
-        eve.gates()
+        eve.gates(),
+        eve.catalog()
     );
     let hours = eve.intel.hours.read().await;
     let time = now();
@@ -272,13 +276,19 @@ pub async fn systems(
             .map(|id| {
                 (
                     id,
-                    summary(
-                        id,
-                        &hours,
-                        gates.as_ref().ok().map(|g| &g.graph),
-                        &claims,
-                        time,
-                    ),
+                    Summary {
+                        faction: catalog
+                            .as_ref()
+                            .ok()
+                            .and_then(|c| c.empires.get(&id).copied()),
+                        ..summary(
+                            id,
+                            &hours,
+                            gates.as_ref().ok().map(|g| &g.graph),
+                            &claims,
+                            time,
+                        )
+                    },
                 )
             })
             .collect(),
