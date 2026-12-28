@@ -35,7 +35,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/img/custom.webp" width="840" alt="06. Make it yours. The Wanderer palette, and a custom violet theme with an orange accent next to the open theme editor.">
+  <img src="docs/img/custom.webp" width="840" alt="06. Make it yours. The film: palettes are switched from HOLR to Taiga, Sand and Wanderer. In the theme editor the space background turns violet, the pattern changes from dots to stars, factions switch between color and picture, and the accent becomes orange.">
 </p>
 
 <p align="center">
