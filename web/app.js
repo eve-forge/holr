@@ -194,6 +194,7 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("Shattered-системы отмечены фиолетовым значком над карточкой."),
     t("Если в настройках карты включено удаление пустых веток, оно срабатывает и для истёкших дыр. Ветки с пилотами и отрезанные вручную остаются на карте."),
     t("Новые связи сразу получают статус Fresh. Прежние связи без статуса массы тоже стали Fresh."),
     t("Прыжок через дыру появляется на карте заметно быстрее, обычно за несколько секунд."),
@@ -1253,6 +1254,7 @@ async function loadWeather() {
 const isWormhole = (node) => node.id >= 31000000 && node.id < 32000000;
 const systemWeather = (node) => state.weather?.[node.id];
 const systemStatics = (node) => state.statics?.systems[node.id] || [];
+const isShattered = (node) => Boolean(state.statics?.shattered.includes(node.id));
 
 async function loadStatics() {
   if (state.statics || state.staticsPending || !state.map?.nodes.some((node) => isWormhole(node) || node.class === "POCH")) return;
@@ -2778,7 +2780,7 @@ function renderSystem(node, heading, body) {
   title.append(links);
   heading.append(title);
   const facts = [systemLabel(node), node.label, node.status !== "none" && systemStatuses[node.status],
-    hasRally(node.id) && "RALLY", systemWeather(node)].filter(Boolean);
+    hasRally(node.id) && "RALLY", isShattered(node) && "Shattered", systemWeather(node)].filter(Boolean);
   if (facts.length) heading.append(elem("div", "system-detail-facts", [...new Set(facts)].join(" · ")));
   const info = elem("dl", "system-info");
   function detail(label, content) {
@@ -6514,14 +6516,17 @@ function createMapCard() {
   const npc = elem("span", "map-card-npc");
   const nearby = elem("span", "map-card-nearby");
   intel.append(npc, nearby);
+  const shattered = elem("span", "map-card-shattered");
+  shattered.append(pathIcon("M12 12 5 5 M12 12l7-6 M12 12l6 7 M12 12l-7 6 M9.5 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"
+    + " M3 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M17 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M3 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0"));
   const tag = elem("span", "map-card-tag");
-  labels.append(kills, tag);
+  labels.append(kills, shattered, tag);
   const title = elem("div", "map-card-row map-card-heading");
   const detail = elem("div", "map-card-row map-card-detail");
   const ports = elem("div", "map-card-ports");
   element.append(labels, intel, title, detail, ports);
   cardLayer.append(element);
-  return { element, tag, kills, intel, npc, nearby, title, detail, ports, portElements: new Map(), badgeTitles: [] };
+  return { element, tag, kills, shattered, intel, npc, nearby, title, detail, ports, portElements: new Map(), badgeTitles: [] };
 }
 
 function renderCardPorts(card, entries, center, editable, showFree, active) {
@@ -6583,6 +6588,7 @@ function updateMapCard(card, node) {
   const statusInk = statusColors[node.status];
   card.tag.textContent = tag;
   card.tag.hidden = !tag;
+  card.shattered.hidden = !isShattered(node);
   card.tooltip = [node.name, node.label, canEditNode(node) && t("Двойной клик — настройки системы")].filter(Boolean).join(" · ");
   card.killCount = killCount;
   card.kills.hidden = !killCount;
@@ -6690,19 +6696,25 @@ function renderMapCards(nodes, portsEditable, source, target, connection) {
       card.tagText = tag;
     }
     let tagOffset = cardPadding * zoom, intelOffset = tagOffset;
-    if (tag || killText || intelText) {
+    const shattered = !card.shattered.hidden;
+    if (tag || killText || intelText || shattered) {
       const tagTop = top - (tagHeight + 4) * zoom;
       const killWidth = killText ? card.killWidth + 8 * zoom : 0;
       const badges = Number(!card.npc.hidden) + Number(!card.nearby.hidden);
       const gap = 3 * zoom;
       const intelWidth = badges ? card.intelWidth + 8 * zoom * badges + (badges - 1) * gap + 1 : 0;
-      const tagWidth = Math.min(width - 2 * cardPadding * zoom, killWidth +
-        (tag ? card.tagTextWidth + 10 * zoom + 2 * Math.max(1, zoom) : 0) + (tag && killText ? gap : 0));
+      const shatteredWidth = shattered ? tagFontSize + 8 * zoom : 0;
+      const parts = [killWidth, shatteredWidth, tag ? card.tagTextWidth + 10 * zoom + 2 * Math.max(1, zoom) : 0].filter(Boolean);
+      const tagWidth = Math.min(width - 2 * cardPadding * zoom, parts.reduce((sum, part) => sum + part, 0) + Math.max(0, parts.length - 1) * gap);
       const start = left + cardPadding * zoom;
       const [tagX, intelX] = labelPositions(view.scene.ports.get(node.id), start, tagWidth, intelWidth, tagTop, zoom);
       tagOffset = tagX - left;
       intelOffset = intelX - left;
       const bounds = { id: node.id, top: tagTop, bottom: tagTop + tagHeight * zoom };
+      if (shattered) {
+        const from = tagX + (killWidth && killWidth + gap);
+        view.systemMarkers.push({ ...bounds, left: from, right: from + shatteredWidth, title: "Shattered" });
+      }
       if (tagWidth) view.nodeLabels.push({ ...bounds, left: tagX, right: tagX + tagWidth, killWidth });
       if (intelWidth) view.nodeLabels.push({ ...bounds, left: intelX, right: intelX + intelWidth, intel: true });
     }
