@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/img/themes.webp" width="840" alt="05. Six themes: HOLR, Graphite, Iris, Taiga, Ice and Sand.">
+  <img src="docs/img/themes.webp" width="840" alt="05. Six of the seven palettes: HOLR, Graphite, Iris, Taiga, Ice and Sand.">
 </p>
 
 <p align="center">
@@ -69,7 +69,7 @@ The interface is in English and Russian. The [user guide](docs/guide.md) covers 
 | **Map layout** | Automatic: orbits or a tree in four directions, rearranged as the chain changes. Free layout is there when you want to place cards yourself | New systems are positioned automatically, then arranged by hand |
 | **Kills** | Built in, read directly from zKillboard | Needs the separate WandererKills service |
 | **Route builder** | Built in: Safe and Short side by side, through the chain and Thera, with ship mass checks and travel time | Route widgets that rely on a route service |
-| **Themes** | Six palettes, dark and light, for the whole interface | Several map themes, including accessible ones |
+| **Themes** | Seven palettes, dark and light, including Wanderer colors. Every color can be changed, themes can be exported and imported | Several map themes, including accessible ones |
 
 Memory was measured with `docker stats` in December 2026, with both mappers running on the same ARM server. The Wanderer figure adds up the application (640 MiB), WandererKills (540 MiB), a route builder (63 MiB) and Redis (3 MiB). This is a snapshot of one installation, not a load test, so your numbers will depend on the number of maps and pilots.
 

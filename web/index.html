@@ -201,14 +201,10 @@
               <input id="orbit-spacing" aria-label="Расстояние между орбитами" type="range" min="80" max="150" step="5" value="100">
               <button type="button" id="reset-orbit-spacing" title="Сбросить расстояние до 100%" aria-label="Сбросить расстояние между орбитами">100%</button>
             </div>
+            <label class="tracking-toggle" title="Подкрасить системы Амарр, Калдари, Галлент и Минматар"><input id="faction-tint" type="checkbox">Цвета фракций</label>
             <fieldset id="palettes">
               <legend>Палитра</legend>
-              <label><input type="radio" name="palette" value="holr" checked>HOLR</label>
-              <label title="Приглушённая тёмная палитра"><input type="radio" name="palette" value="graphite">Графит</label>
-              <label><input type="radio" name="palette" value="iris">Ирис</label>
-              <label><input type="radio" name="palette" value="taiga">Тайга</label>
-              <label><input type="radio" name="palette" value="ice">Лёд</label>
-              <label><input type="radio" name="palette" value="sand">Песок</label>
+              <button id="customize-theme" class="button small" type="button">Настроить цвета</button>
             </fieldset>
           </div>
         </div>

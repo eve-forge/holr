@@ -18,6 +18,16 @@ Right-click a pinned system and choose **Arrange chain**. Pick a tree direction 
 
 You can still drag individual cards. Changes to the tree can rearrange them again. Choose **Manual** to stop automatic arrangement and keep the current positions.
 
+## Themes
+
+Open the map display settings (the gear below the map) to pick a palette. **Wanderer** repeats the colors, dotted background and card style of the default Wanderer map theme.
+
+**Customize colors** opens an editor beside the map. It covers the universe background, orbits, cards, statuses, classes, security, effects, connections, routes, factions and the rest of the interface. The Shape section sets the background pattern, card corners and line styles. The first change to a built-in palette creates your own copy. Hex values accept opacity, for example `#03080dc4`. The arrow beside a color restores the value of the base palette.
+
+**Export** saves the theme as a JSON file with every color. **Import** adds a theme from such a file. Themes are stored in this browser.
+
+**Faction colors** tints systems in Amarr, Caldari, Gallente and Minmatar regions. Khanid and Derelik count as Amarr. It is on by default only in the Wanderer palette.
+
 ## Guest access
 
 In **Map access**, select **Guest** for a character or corporation. A separate dialog opens where you can choose **No access**, **View** or **Edit** for each pinned chain. Use the gear beside the role to reopen it. Changes save immediately. New guests start with no chains. A personal role takes precedence over the corporation role. Removing it restores the corporation grant.

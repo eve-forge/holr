@@ -277,6 +277,15 @@ fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/themes.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/themes.js"),
+                )
+            }),
+        )
+        .route(
             "/travel.js",
             get(|| async {
                 asset(
