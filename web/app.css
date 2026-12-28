@@ -648,6 +648,7 @@ button.route-jumps[aria-pressed="true"] { background: color-mix(in srgb, var(--a
 .map-card-detail { top: calc(34 * var(--card-unit)); font-size: var(--card-caption-size); }
 .map-card-name, .map-card-caption {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  padding-block: .25em; /* Room for descenders: the line is only 1em high. */
   font-weight: 400; text-shadow: var(--text-shadow);
 }
 .map-card-name { color: var(--name); }
@@ -659,7 +660,7 @@ button.route-jumps[aria-pressed="true"] { background: color-mix(in srgb, var(--a
 /* Centre the capitals against the effect square without clipping descenders in names. */
 @supports (text-box: trim-both cap alphabetic) {
   .map-card-class { display: block; height: auto; text-align: center; text-box: trim-both cap alphabetic; }
-  .map-card-heading:has(.map-card-class) .map-card-name { text-box: trim-both cap alphabetic; padding-block: .25em; }
+  .map-card-heading:has(.map-card-class) .map-card-name { text-box: trim-both cap alphabetic; }
 }
 .map-card-static { width: 1.4em; }
 .map-card-marker { width: 1em; }
