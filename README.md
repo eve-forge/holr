@@ -35,11 +35,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/img/access.webp" width="840" alt="06. Share a chain, not the map. The access list with guests, and the dialog that gives a corporation no access, view or edit for each pinned chain.">
+  <img src="docs/img/custom.webp" width="840" alt="06. Make it yours. The Wanderer palette, and a custom violet theme with an orange accent next to the open theme editor.">
 </p>
 
 <p align="center">
-  <img src="docs/img/rolling.webp" width="840" alt="07. Rolling, by the numbers. Two jumps wait for a choice between cold and hot mass, next to the ship settings and the list of jumps through the hole.">
+  <img src="docs/img/access.webp" width="840" alt="07. Share a chain, not the map. The access list with guests, and the dialog that gives a corporation no access, view or edit for each pinned chain.">
+</p>
+
+<p align="center">
+  <img src="docs/img/rolling.webp" width="840" alt="08. Rolling, by the numbers. Two jumps wait for a choice between cold and hot mass, next to the ship settings and the list of jumps through the hole.">
 </p>
 
 HOLR is a multi-user mapper written in Rust. One Axum process serves the API, background ESI requests and the web interface. Maps, ACLs and logs are stored in SQLite.
