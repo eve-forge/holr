@@ -12,7 +12,7 @@ export const themeGroups = [
     card: t("Фон"), "card-active": t("Фон выбранной"), "card-border": t("Рамка"), "card-pinned": t("Рамка закреплённой"),
     name: t("Название"), caption: t("Своё имя"), tag: t("Метка"),
     "own-pilot": t("Свой пилот"), "badge-text": t("Текст на метках"),
-    "kill-top": t("Киллы · верх"), "kill-bottom": t("Киллы · низ"), "npc-badge": t("Киллы NPC"), "nearby-badge": t("Киллы NPC рядом"),
+    "kill-top": t("Киллы · верх"), "kill-bottom": t("Киллы · низ"), "npc-badge": t("Киллы NPC"), "nearby-badge": t("Киллы NPC рядом"), shattered: "Shattered",
   } },
   { name: t("Фракции"), colors: {
     "faction-amarr": t("Амарр"), "faction-caldari": t("Калдари"),

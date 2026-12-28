@@ -79,7 +79,7 @@
   --effect-black-hole: #1b1b1b; --effect-cataclysmic: #ffea90; --effect-magnetar: #f058f8;
   --effect-pulsar: #40aef5; --effect-red-giant: #fd3c3c; --effect-wolf-rayet: #ef7843;
   --own-pilot: var(--amber); --badge-text: #fff;
-  --kill-top: #f57913; --kill-bottom: #bc4109; --npc-badge: #394e66; --nearby-badge: #593bc0;
+  --kill-top: #f57913; --kill-bottom: #bc4109; --npc-badge: #394e66; --nearby-badge: #593bc0; --shattered: #833ca4;
   --frigate: #d4f0ff; --badge-ink: var(--on-accent); --save-mass: var(--badge);
   --size-frigate: var(--badge); --size-medium: var(--badge); --size-heavy: var(--badge); --size-capital: var(--badge);
   --route-hs: #70dcaf; --route-ls: #e8a866; --route-ns: #da829d; --route-poch: #ad95ef; --route-lawless: #ff465e;
@@ -111,7 +111,7 @@
   --sec-4: #b47338; --sec-3: #9f4f30; --sec-2: #832023; --sec-1: #572727; --sec-0: #703b58;
   --effect-black-hole: #181818; --effect-cataclysmic: #ddd2a3; --effect-magnetar: #af60b3;
   --effect-pulsar: #5c96bb; --effect-red-giant: #aa4646; --effect-wolf-rayet: #b27458;
-  --badge-text: #e6e6e5; --kill-top: #b5743f; --kill-bottom: #834326; --npc-badge: #3a4552; --nearby-badge: #4b3b81;
+  --badge-text: #e6e6e5; --kill-top: #b5743f; --kill-bottom: #834326; --npc-badge: #3a4552; --nearby-badge: #4b3b81; --shattered: #70497f;
   --route-hs: #84bca5; --route-ls: #bc9b78; --route-ns: #ab7d8b; --route-poch: #978ab9; --route-lawless: #af4f5b;
   --faction-amarr: #b89a5c; --faction-caldari: #6d93b0; --faction-gallente: #6e9c82; --faction-minmatar: #ac6f5c;
 }
@@ -670,13 +670,15 @@ button.route-jumps[aria-pressed="true"] { background: color-mix(in srgb, var(--a
   background: var(--tag); color: var(--subtle); border-color: var(--card-tag-ink);
 }
 .map-card-intel { left: var(--card-intel-left); max-width: none; }
-.map-card-kills, .map-card-npc, .map-card-nearby {
+.map-card-kills, .map-card-npc, .map-card-nearby, .map-card-shattered {
   flex: none; display: flex; align-items: center; gap: .15em; padding-inline: calc(4 * var(--card-unit));
   border-radius: calc(5 * var(--card-unit)); color: var(--badge-text); text-shadow: 0 1px 2px #0007;
 }
 .map-card-kills { background: linear-gradient(var(--kill-top), var(--kill-bottom)); box-shadow: 0 1px 3px var(--lift); }
 .map-card-npc { background: var(--npc-badge); }
 .map-card-nearby { background: var(--nearby-badge); }
+.map-card-shattered { background: var(--shattered); }
+.map-card-shattered svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
 .map-card-npc::before {
   content: ""; width: .9em; height: .75em; background: currentColor;
   clip-path: polygon(0 75%, 35% 29%, 55% 52%, 100% 0, 100% 28%, 55% 80%, 35% 57%, 0 100%);

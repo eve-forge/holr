@@ -673,6 +673,7 @@ const english = Object.freeze({
   "Киллы · низ": "Kills · bottom",
   "Киллы NPC": "NPC kills",
   "Киллы NPC рядом": "Nearby NPC kills",
+  "Shattered-системы отмечены фиолетовым значком над карточкой.": "Shattered systems have a purple icon above the card.",
   "Фракции": "Factions",
   "Амарр": "Amarr",
   "Калдари": "Caldari",
