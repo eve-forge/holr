@@ -587,6 +587,8 @@ struct Sample<T> {
     etag: Option<reqwest::header::HeaderValue>,
     next: i64,
     checked_at: i64,
+    // The unparsed response behind `data`, to check a disputed jump against ESI.
+    raw: String,
 }
 
 impl<T> Default for Sample<T> {
@@ -596,6 +598,7 @@ impl<T> Default for Sample<T> {
             etag: None,
             next: 0,
             checked_at: 0,
+            raw: String::new(),
         }
     }
 }
@@ -758,6 +761,15 @@ impl Tracker {
                         && is_mappable(system)
                         && (0..=MOVEMENT_WINDOW).contains(&(time - previous.time))
                 }) {
+                    tracing::info!(
+                        pilot = id,
+                        from = previous.system,
+                        to = system,
+                        gap = time - previous.time,
+                        location = %self.location.raw,
+                        ship = %self.ship.raw,
+                        "Jump detected"
+                    );
                     self.pending_jump = Some(Movement {
                         from: previous.system,
                         to: system,
@@ -1057,7 +1069,18 @@ async fn sample<'a, T: serde::de::DeserializeOwned>(
         } else if status.is_success() {
             let next = schedule();
             let etag = response.headers().get(header::ETAG).cloned();
-            slot.data = Some(response.json().await.map_err(|_| Error::UPSTREAM)?);
+            let header = |key: &str| {
+                let value = response.headers().get(key).and_then(|v| v.to_str().ok());
+                value.unwrap_or("-").to_owned()
+            };
+            let source = format!(
+                "request={} modified={}",
+                header("x-esi-request-id"),
+                header("last-modified")
+            );
+            let body = response.text().await.map_err(|_| Error::UPSTREAM)?;
+            slot.data = Some(serde_json::from_str(&body).map_err(|_| Error::UPSTREAM)?);
+            slot.raw = format!("{source} body={body}");
             slot.etag = etag;
             slot.next = next;
         } else {
