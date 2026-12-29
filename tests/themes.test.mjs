@@ -74,3 +74,83 @@ test("palette options use known values", () => {
     }
   }
 });
+
+// Resolve a palette the way the cascade does: shared rules first, then its own.
+const colorsOf = name => {
+  const values = {};
+  const rules = css.slice(0, css.indexOf("*, *::before")).replace(/\/\*[^]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
+  const matched = [...rules].flatMap(([, selector, body]) => {
+    const own = selector.includes(`"${name}"`) && !selector.includes(":not(");
+    if (!own && !selector.includes(":where(") && !/:root,|^\s*:root\s*$/.test(selector)) return [];
+    return [{ rank: own && selector.includes(":root") ? 1 : 0, body }];
+  });
+  for (const { body } of matched.sort((a, b) => a.rank - b.rank)) {
+    for (const [, key, value] of body.matchAll(/--([\w-]+):\s*([^;]+);/g)) values[key] = value;
+  }
+  const read = value => {
+    if (value.startsWith("#")) return [1, 3, 5].map(at => parseInt(normalizeColor(value).slice(at, at + 2), 16) / 255);
+    const alias = /^var\(--([\w-]+)\)$/.exec(value);
+    if (alias) return read(values[alias[1]]);
+    const [, a, share, b] = /^color-mix\(in srgb, (.+) (\d+)%, (.+)\)$/.exec(value);
+    return read(a).map((channel, i) => channel * share / 100 + read(b)[i] * (1 - share / 100));
+  };
+  return key => read(values[key]);
+};
+const linear = color => color.map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+const oklab = color => {
+  const [r, g, b] = linear(color);
+  const l = Math.cbrt(.4122214708 * r + .5363325363 * g + .0514459929 * b);
+  const m = Math.cbrt(.2119034982 * r + .6806995451 * g + .1073969566 * b);
+  const s = Math.cbrt(.0883024619 * r + .2817188376 * g + .6299787005 * b);
+  return [.2104542553 * l + .793617785 * m - .0040720468 * s, 1.9779984951 * l - 2.428592205 * m + .4505937099 * s,
+    .0259040371 * l + .7827717662 * m - .808675766 * s];
+};
+const difference = (a, b) => 100 * Math.hypot(...oklab(a).map((value, i) => value - oklab(b)[i]));
+const contrast = (a, b) => {
+  const [low, high] = [a, b].map(color => linear(color).reduce((sum, value, i) => sum + value * [.2126, .7152, .0722][i], 0))
+    .sort((x, y) => x - y);
+  return (high + .05) / (low + .05);
+};
+
+const statuses = ["home", "safe", "looking", "caution", "target", "danger"];
+const classes = ["c1", "c2", "c3", "c4", "c5", "c6"];
+const securities = ["hs", "ls", "ns", "poch"];
+const times = ["time-stable", "time-eol", "time-critical"];
+const choices = ["choice-long", "choice-short", "choice-eol", "choice-expiry", "choice-normal", "choice-critical"];
+// HOLR and Wanderer keep their established colors.
+for (const name of Object.keys(palettes).filter(name => name !== "holr" && name !== "wanderer")) {
+  test(`${name} keeps states apart and readable`, () => {
+    const color = colorsOf(name);
+    const apart = (keys, limit) => keys.forEach((a, i) => keys.slice(i + 1).forEach(b => {
+      const value = difference(color(a), color(b));
+      assert.ok(value >= limit, `${a} and ${b}: ${value.toFixed(1)} < ${limit}`);
+    }));
+    const readable = (ink, ground, limit) => {
+      const value = contrast(color(ink), color(ground));
+      assert.ok(value >= limit, `${ink} on ${ground}: ${value.toFixed(1)} < ${limit}`);
+    };
+    apart(["card", ...statuses.map(key => key + "-bg")], 5);
+    apart(["card-border", ...statuses], 10);
+    apart(classes, 9);
+    apart(securities, 12);
+    apart([...times, "gate"], 9);
+    apart([...times, "time-unknown"], 10);
+    apart(["mass-stable", "mass-eol", "mass-critical"], 20);
+    // A thin line is seen as a blend of its time rim and mass core.
+    const lines = [["time-stable", "mass-stable"], ["time-stable", "mass-eol"], ["time-stable", "mass-critical"],
+      ["time-eol", "mass-stable"], ["time-critical", "mass-stable"]];
+    const blends = lines.map(([rim, core]) => color(rim).map((value, i) => (value + color(core)[i]) / 2));
+    blends.forEach((a, i) => blends.slice(i + 1).forEach((b, j) => {
+      const value = difference(a, b);
+      assert.ok(value >= 8, `${lines[i]} and ${lines[i + j + 1]}: ${value.toFixed(1)} < 8`);
+    }));
+    apart(choices, 9);
+    apart(["route", "focus"], 10);
+    for (const status of statuses) {
+      for (const ink of [status, "name", "caption"]) readable(ink, status + "-bg", 4.5);
+      for (const ink of [...classes, ...securities]) readable(ink, status + "-bg", 3);
+    }
+    for (const ink of [...classes, ...securities, ...choices]) readable(ink, "surface", 4.5);
+    for (const time of times) for (const ground of ["map-center", "background"]) readable(time, ground, 3);
+  });
+}
