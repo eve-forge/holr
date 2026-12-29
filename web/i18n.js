@@ -723,8 +723,9 @@ const english = Object.freeze({
   "Выбор времени и массы": "Time and mass choices",
   "Обычный": "Default",
   "1 ч и Expired": "1 h and Expired",
-  "4,5 ч и норма": "4.5 h and Fresh",
-  "Долгая и Half": "Long and Half",
+  "Долгая": "Long",
+  "В темах «Графит», «Ирис», «Тайга», «Лёд» и «Песок» статусы систем, время и масса связей теперь хорошо различаются.":
+    "System statuses, connection time and mass are now easy to tell apart in Graphite, Iris, Taiga, Ice and Sand.",
   "Полоски маршрута": "Route bars",
   "Интерфейс": "Interface",
   "Панели": "Panels",

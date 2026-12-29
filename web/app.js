@@ -20,9 +20,9 @@ const lifetimes = { possible_expiry: t("Возможно закрылась"), u
   under_24h: t("<24 ч"), under_48h: t("<48 ч"), eol: "EOL " + eolTimes.eol, eol_1h: "EOL " + eolTimes.eol_1h, expired: "Expired" };
 const masses = { fresh: t("Осталось не меньше 50%"), reduced: t("Осталось меньше 50%"), critical: t("Осталось меньше 10%") };
 const massBadges = { fresh: t("Норма"), reduced: "Half", critical: "Verge" };
-const timeTones = { possible_expiry: "expiry", under_12h: "normal", eol_1h: "expiry", expired: "expiry", eol: "eol", under_4_5h: "short",
-  under_16h: "normal", under_24h: "normal", under_48h: "normal", stable: "normal", over_24h: "normal" };
-const massTones = { critical: "critical", reduced: "normal", fresh: "short" };
+const timeTones = { possible_expiry: "expiry", under_12h: "long", eol_1h: "expiry", expired: "expiry", eol: "eol", under_4_5h: "short",
+  under_16h: "long", under_24h: "long", under_48h: "long", stable: "long", over_24h: "long" };
+const massTones = { critical: "critical", reduced: "normal", fresh: "fresh" };
 const choiceColors = tones => Object.fromEntries(Object.entries(tones).map(([key, tone]) => [key, "var(--choice-" + tone + ")"]));
 const timeChoiceInk = choiceColors(timeTones);
 const massChoiceInk = choiceColors(massTones);
@@ -195,6 +195,7 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("В темах «Графит», «Ирис», «Тайга», «Лёд» и «Песок» статусы систем, время и масса связей теперь хорошо различаются."),
     t("Новые киллы появляются на карте почти сразу, без задержки до часа."),
     t("В панели системы рядом со статиками показана их общая масса."),
     t("Хвосты букв в названиях систем больше не обрезаются."),
@@ -5525,7 +5526,7 @@ const linkShipSize = (link) => link.kind === "medium" ? "medium" : (wormholeCode
 const themeStorage = "holr.themes";
 const inkKeys = ["star", "star-bright", "orbit", "orbit-active", "gate", "gate-active", "gate-dash",
   "background", "pane", "surface", "text", "cyan", "danger", "amber", "on-accent", "focus", "route", "badge", "strong-line",
-  "choice-expiry", "choice-eol", "choice-normal", "choice-short", "choice-critical",
+  "choice-expiry", "choice-eol", "choice-normal", "choice-short", "choice-critical", "choice-long", "choice-fresh",
   "time-stable", "time-eol", "time-critical", "time-unknown", "mass-stable", "mass-eol", "mass-critical", "mass-unknown",
   "frigate", "badge-ink", "save-mass", "size-frigate", "size-medium", "size-heavy", "size-capital"];
 let mapInk, themeStyle;

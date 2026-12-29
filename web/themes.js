@@ -46,8 +46,8 @@ export const themeGroups = [
     "badge-ink": t("Текст на размере"), route: t("Маршрут"),
   } },
   { name: t("Выбор времени и массы"), colors: {
-    choice: t("Обычный"), "choice-expiry": t("1 ч и Expired"), "choice-eol": t("4 ч"), "choice-short": t("4,5 ч и норма"),
-    "choice-normal": t("Долгая и Half"), "choice-critical": "Verge",
+    choice: t("Обычный"), "choice-expiry": t("1 ч и Expired"), "choice-eol": t("4 ч"), "choice-short": t("4,5 ч"), "choice-long": t("Долгая"),
+    "choice-fresh": t("Масса · норма"), "choice-normal": "Half", "choice-critical": "Verge",
   } },
   { name: t("Полоски маршрута"), colors: {
     "route-hs": t("Хайсек"), "route-ls": t("Лоусек"), "route-ns": t("Нульсек"), "route-poch": t("Почвень"), "route-lawless": "Lawless",
