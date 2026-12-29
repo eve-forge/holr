@@ -75,7 +75,8 @@ function viewportSlider(id, storageKey, onInput) {
   return slider;
 }
 
-const orbitSpacing = viewportSlider("orbit-spacing", "holr.orbitSpacing", adjustOrbitSpacing);
+const orbitSpacing = viewportSlider("orbit-spacing", "holr.orbitSpacing", adjustSpacing);
+const rowSpacing = viewportSlider("row-spacing", "holr.rowSpacing", adjustSpacing);
 const widthControl = viewportSlider("link-width", "holr.linkWidth", () => {
   linkWidth = widthControl.valueAsNumber / 100;
   queueDraw();
@@ -534,7 +535,7 @@ function localLayout(move) {
   } catch {
     saved = new Map(state.layout?.positions);
   }
-  const layout = manualLayout(state.map.nodes, state.map.links, state.chain, saved, move, hasMapLabel, state.placement);
+  const layout = manualLayout(state.map.nodes, state.map.links, state.chain, saved, move, hasMapLabel, state.placement, rowSpacing.valueAsNumber / 100);
   const value = JSON.stringify([...layout.positions]);
   if (value !== raw) {
     try {
@@ -572,7 +573,7 @@ function updateGraph(rebuild, move) {
     } else if (state.chainLayout === "radial") {
       state.layout = radialLayout(nodes, state.placement, state.chain, state.splitOrbits, branchDirections(), orbitSpacing.valueAsNumber / 100);
     } else {
-      state.layout = treeLayout(nodes, state.placement, state.chain, state.chainLayout);
+      state.layout = treeLayout(nodes, state.placement, state.chain, state.chainLayout, rowSpacing.valueAsNumber / 100);
     }
     const hidden = new Set(state.hiddenChains);
     hidden.delete(state.chain);
@@ -778,6 +779,9 @@ function render() {
   }
   orbits.hidden = state.chainLayout !== "radial" || state.chain !== null || !(state.layout?.groups.length > 1);
   $("orbit-spacing-control").hidden = state.chainLayout !== "radial";
+  // In free layout only the chains arranged as a tree have rows to space.
+  $("row-spacing-control").hidden = state.chainLayout === "radial"
+    || (state.chainLayout === "manual" && ![...state.layout?.positions?.values() ?? []].some(p => p.tree));
   $("repack").hidden = state.chainLayout === "manual" || !state.placement.some(link => link.placementOnly);
   orbits.setAttribute("aria-pressed", String(state.splitOrbits));
   orbits.title = state.splitOrbits ? t("Вернуть компактную раскладку") : t("Разнести орбиты цепочек");
@@ -3701,7 +3705,8 @@ function nodeDialog(node) {
     node = next;
   });
   finish();
-  (name || alias).focus();
+  // Chain numbers are typed far more often than custom names.
+  (name || label).focus();
 }
 
 function systemTextField(form, title, value, placeholder, maxLength, icon, resetLabel) {
@@ -4113,12 +4118,21 @@ function linkDialog(link, endpoints, origin) {
     submit.textContent = existing ? t("Добавить ещё одну") : t("Добавить");
   }
 
+  function nameSide(control, name, node) {
+    const text = control.nextElementSibling;
+    text.replaceChildren(name);
+    if (!node?.class) return;
+    const tag = elem("b", "link-side-class", systemDetail(node));
+    tag.style.setProperty("--class-ink", systemClassInk[node.class] || "inherit");
+    text.append(tag);
+  }
+
   async function checkPair() {
     if (!link) updateParallelNote();
     pairOptions = null;
     refreshOptions();
-    sideA.nextElementSibling.textContent = systemName(a);
-    sideB.nextElementSibling.textContent = destination;
+    nameSide(sideA, systemName(a), nodeById(a));
+    nameSide(sideB, destination, nodeById(b) || endpoints?.target);
     if (a === b) return;
     try {
       const body = endpoints?.options || await linkOptions(a, b);
@@ -7334,6 +7348,7 @@ function chainTreeChoices(id) {
       if (state.chainLayout !== "manual" || !nodeById(id)?.pinned) return;
       const before = mapScene();
       updateGraph(true, { id, tree });
+      render();
       reflowGraph(before, before.points.has(id) ? id : null);
       queueDraw();
     }, icon);
@@ -8081,8 +8096,8 @@ for (const button of $("chain-layout").querySelectorAll("[data-layout]")) {
     else reflowGraph(before);
   });
 }
-function adjustOrbitSpacing() {
-  if (!state.map || state.chainLayout !== "radial") return;
+function adjustSpacing() {
+  if (!state.map) return;
   finishReflow();
   view.flight = null;
   hidePilotPopup();

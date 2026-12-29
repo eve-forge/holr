@@ -1117,6 +1117,9 @@ dialog.floating .dialog-heading:active { cursor: grabbing; }
   background: color-mix(in srgb, var(--choice-ink) 12%, var(--surface));
   color: var(--subtle); font-weight: 600; overflow-wrap: anywhere;
 }
+.link-choice span:has(> .link-side-class) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 6px; }
+/* The chip keeps the class color readable on the accent of a selected side. */
+.link-side-class { padding: 0 4px; border-radius: 4px; background: var(--surface); color: var(--class-ink); }
 .link-choice:hover input:not(:checked, :disabled) + span { background: var(--selected); color: var(--name); }
 .link-choice input:focus-visible + span { outline: 2px solid var(--text); outline-offset: 2px; }
 .link-choice input:checked + span { color: var(--on-accent); background: var(--choice-ink); }

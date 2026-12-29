@@ -1398,3 +1398,57 @@ test("lifetime range narrows from discovery and counts down in minutes", () => {
   assert.equal(remainingLifetime([101, 101], 100), "1 мин");
   assert.equal(wormholeLifetime("", [], {}, 100), null);
 });
+
+test("a horizontal tree joins facing sides in fan order, without crossings or shared ports", () => {
+  const systems = Array.from({ length: 8 }, (_, id) => ({ id, pinned: id === 0 }));
+  const paths = [[0, 1], [0, 2], [1, 3], [1, 4], [1, 5], [6, 1], [1, 7], [1, 4]]
+    .map(([a, b], id) => ({ id, a, b }));
+  for (const direction of ["left", "right"]) for (const rows of [.75, 1, 1.5]) {
+    const tree = treeLayout(systems, paths, 0, direction, rows);
+    const sign = direction === "right" ? 1 : -1;
+    for (const scene of [tree, projectLayout(tree, paths, 0, 1)]) {
+      const used = new Set(), fan = [];
+      for (const { id, a, b } of paths) {
+        const edge = scene.edges.get(id);
+        assert.equal(edge.length, 2);
+        for (const [i, node] of [a, b].entries()) {
+          const p = scene.points.get(node), other = scene.points.get(i ? a : b);
+          assert.ok(Math.abs(edge[i].x - p.x - Math.sign(other.x - p.x) * cardWidth * scene.cardScale / 2) < 1e-8);
+          assert.ok(Math.abs(edge[i].y - p.y) < cardHeight * scene.cardScale / 2);
+          const key = [node, i, edge[i].x > p.x, edge[i].y.toFixed(3)].join();
+          assert.ok(!used.has(key));
+          used.add(key);
+        }
+        if (id > 1) fan.push(a === 1 ? edge : [...edge].reverse());
+      }
+      fan.sort((p, q) => p[0].y - q[0].y);
+      for (let i = 1; i < fan.length; i++) assert.ok(fan[i][1].y > fan[i - 1][1].y);
+      assert.ok((fan[0][1].x - fan[0][0].x) * sign > 0);
+    }
+  }
+});
+
+test("row spacing changes only vertical gaps and survives a new system in free layout", () => {
+  const systems = Array.from({ length: 5 }, (_, id) => ({ id, pinned: id === 0, origins: [0] }));
+  const paths = [[0, 1], [0, 2], [0, 3], [0, 4]].map(([a, b], id) => ({ id, a, b }));
+  const gaps = layout => {
+    const ys = [...layout.points].filter(([id]) => id).map(([, p]) => p.y).sort((a, b) => a - b);
+    return ys.slice(1).map((y, i) => y - ys[i]);
+  };
+  for (const rows of [.75, 1, 1.5]) {
+    const step = 4 * manualGrid.y * rows;
+    const tree = treeLayout(systems, paths, 0, "right", rows);
+    assert.deepEqual(gaps(tree), [step, step, step]);
+    assert.equal(tree.points.get(1).x, 8 * manualGrid.x);
+    assert.equal(treeLayout(systems, paths, 0, "down", rows).points.get(1).y, step);
+
+    const arrange = (count, saved, move, factor = rows) =>
+      manualLayout(systems.slice(0, count), paths.slice(0, count - 1), null, saved, move, undefined, undefined, factor);
+    const first = arrange(4, new Map([[0, { x: 0, y: 0 }]]), { id: 0, tree: "right" });
+    assert.deepEqual(gaps(first), [step, step]);
+    const grown = arrange(5, new Map(JSON.parse(JSON.stringify([...first.positions]))));
+    assert.deepEqual(gaps(grown), [step, step, step]);
+    // Moving the slider rearranges a saved tree at once.
+    assert.deepEqual(gaps(arrange(5, grown.positions, undefined, 1.25)), Array(3).fill(5 * manualGrid.y));
+  }
+});
