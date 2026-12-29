@@ -922,7 +922,7 @@ function manualPosition(positions, id, cursor, project) {
 
 // A pinned tree owns only its exclusive cards. Shared junctions are fixed
 // anchors too, so two trees can grow independently across an intersection.
-function arrangeManualTrees(nodes, placement, positions, saved, move) {
+function arrangeManualTrees(nodes, placement, positions, saved, move, rows) {
   for (const pin of nodes) {
     if (!pin.pinned) continue;
     const previous = saved.get(pin.id)?.tree;
@@ -939,13 +939,15 @@ function arrangeManualTrees(nodes, placement, positions, saved, move) {
     const { groups } = chainForest(members, links, null);
     // Keep manual adjustments across reloads and unrelated graph changes.
     // A cut with a remembered placement edge leaves the same tree intact.
-    const shape = JSON.stringify(groups.map(({ root, levels }) => {
+    const outline = groups.map(({ root, levels }) => {
       const { x, y } = positions.get(root);
       return [root, x, y, levels.map(level => level.map(n => [n.id, n.parent]))];
-    }));
+    });
+    // Trees saved before the spacing setting have no entry for it.
+    const shape = JSON.stringify(rows === 1 ? outline : [...outline, rows]);
     positions.get(pin.id).tree = { direction, shape };
     if (!requested && previous?.shape === shape) continue;
-    const { points, tree, step } = treePoints(groups, direction);
+    const { points, tree, step } = treePoints(groups, direction, rows);
     const obstacles = [];
     for (const [id, p] of positions) if (!points.get(id)?.depth) obstacles.push(p);
     const { axis } = tree;
@@ -975,7 +977,7 @@ function arrangeManualTrees(nodes, placement, positions, saved, move) {
   }
 }
 
-export function manualLayout(nodes, edges, anchor = null, saved = new Map(), move, hasLabel = systemLabel, placement = edges) {
+export function manualLayout(nodes, edges, anchor = null, saved = new Map(), move, hasLabel = systemLabel, placement = edges, rows = 1) {
   const { visible, adjacent, links } = chainForest(nodes, edges, anchor);
   // Keep the entire map in storage, even while looking at one chain.
   const positions = new Map();
@@ -989,7 +991,7 @@ export function manualLayout(nodes, edges, anchor = null, saved = new Map(), mov
   // Align older layouts once, keeping already aligned systems in place.
   for (const [id, point] of unaligned) positions.set(id, manualPosition(positions, id, point));
   if (!positions.size) {
-    for (const [id, point] of treeLayout(nodes, edges, null, "right").points) {
+    for (const [id, point] of treeLayout(nodes, edges, null, "right", rows).points) {
       positions.set(id, manualPosition(positions, id, point));
     }
   } else if (positions.size < nodes.length) {
@@ -1034,7 +1036,7 @@ export function manualLayout(nodes, edges, anchor = null, saved = new Map(), mov
       }
     }
   }
-  arrangeManualTrees(nodes, placement, positions, saved, move);
+  arrangeManualTrees(nodes, placement, positions, saved, move, rows);
   const points = visible ? new Map([...positions].filter(([id]) => visible.has(id))) : new Map(positions);
   const labelled = new Set(nodes.filter(hasLabel).map(node => node.id));
   // A valid 3D drop can be tighter when viewed from above. Keep the saved
@@ -1068,9 +1070,13 @@ export function dragScene(scene, links, targets) {
 const verticalTree = { axis: "y", cross: "x", step: ringHeight, spacing: ringWidth, size: cardHeight, breadth: cardWidth };
 const horizontalTree = { axis: "x", cross: "y", step: ringWidth, spacing: ringHeight, size: cardWidth, breadth: cardHeight };
 
-function treePoints(groups, direction) {
+// The rows factor changes by quarters, one row of the manual grid, so automatic
+// and free layouts agree. Below .75 the label above a card would not fit.
+function treePoints(groups, direction, rows = 1) {
   const points = new Map();
-  const tree = direction === "left" || direction === "right" ? horizontalTree : verticalTree;
+  const horizontal = direction === "left" || direction === "right";
+  const base = horizontal ? horizontalTree : verticalTree;
+  const tree = { ...base, [horizontal ? "spacing" : "step"]: ringHeight * rows };
   const step = direction === "up" || direction === "left" ? -tree.step : tree.step;
   for (const { root, levels } of groups) {
     points.set(root, { x: 0, y: 0, root, depth: 0 });
@@ -1081,9 +1087,9 @@ function treePoints(groups, direction) {
   return { points, tree, step };
 }
 
-export function treeLayout(nodes, edges, anchor = null, direction = "down") {
+export function treeLayout(nodes, edges, anchor = null, direction = "down", rows = 1) {
   const { groups, live, links } = chainForest(nodes, edges, anchor);
-  const { points, tree } = treePoints(groups, direction);
+  const { points, tree } = treePoints(groups, direction, rows);
   if (groups.length === 1) layoutBranches(groups[0], points, tree);
   else if (groups.length) packComponents(placeTrees(groups, groupBridges(groups, points, links), points, tree));
   return assembleLayout(points, groups, live, links, tree);
@@ -1475,12 +1481,54 @@ function radialRoutes({ points, cardScale = 1 }, links) {
   return routes;
 }
 
+// In a horizontal tree links leave one column and enter the next one through
+// the facing sides. A line between centres would cut through the top or bottom
+// of a wide card. Ports follow the order of the far ends, so a fan never crosses.
+function columnLinks(points, cards, parallels, scale, tree) {
+  const paths = new Map();
+  if (tree?.axis !== "x") return paths;
+  const w = (cardWidth / 2 + 4) * scale, h = (cardHeight / 2 + 19) * scale, lift = 15 * scale;
+  const clear = (a, b, start, end) => !cards.some(p => p !== a && p !== b && cutsCard(start, end, p, w, h, lift));
+  const sides = new Map();
+  for (const group of parallels.values()) {
+    const a = points.get(group[0].a), b = points.get(group[0].b);
+    if (Math.abs(b.x - a.x) < (cardWidth + 16) * scale) continue;
+    const reach = Math.sign(b.x - a.x) * cardWidth * scale / 2;
+    const start = { x: a.x + reach, y: a.y }, end = { x: b.x - reach, y: b.y };
+    if (!clear(a, b, start, end)) continue;
+    for (const [index, link] of group.entries()) {
+      const path = link.a === group[0].a ? [{ ...start }, { ...end }] : [{ ...end }, { ...start }];
+      paths.set(link.id, path);
+      for (const [i, id] of [link.a, link.b].entries()) {
+        const key = id + ":" + Math.sign(path[1 - i].x - path[i].x);
+        if (!sides.has(key)) sides.set(key, []);
+        sides.get(key).push({ port: path[i], far: points.get(i ? link.a : link.b).y, index });
+      }
+    }
+  }
+  for (const ports of sides.values()) {
+    ports.sort((p, q) => p.far - q.far || p.index - q.index);
+    const gap = Math.min(22, 44 / Math.max(1, ports.length - 1)) * scale;
+    for (const [i, { port }] of ports.entries()) port.y += (i - (ports.length - 1) / 2) * gap;
+  }
+  for (const link of [...parallels.values()].flat()) {
+    const path = paths.get(link.id);
+    if (path && !clear(points.get(link.a), points.get(link.b), ...path)) paths.delete(link.id);
+  }
+  return paths;
+}
+
 function connectPoints(points, groups, adjacent, links, cardScale = 1, tree = false) {
   const cards = [...points.values()];
   const parallels = parallelLinks(points, links);
+  const columns = columnLinks(points, cards, parallels, cardScale, tree);
   const edges = new Map();
   for (const group of parallels.values()) {
     for (const [index, link] of group.entries()) {
+      if (columns.has(link.id)) {
+        edges.set(link.id, columns.get(link.id));
+        continue;
+      }
       const a = points.get(link.a);
       const b = points.get(link.b);
       // Two cards can briefly share a centre when changing places.
