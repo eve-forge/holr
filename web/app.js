@@ -1,5 +1,5 @@
 import { t, locale, pluralIndex, takeInitialSession, inputNumber, massNumberText } from "./i18n.js";
-import { bindCamera, branchKey, branchTarget, cameraBindings, cameraDrag, cameraGestures, cardWidth, cardHeight, chainIndex, chainTracks, isolatedRoots, isolatedChains, k162End, wormholeCode, wormholeMassRange, wormholeLifetime, remainingLifetime, wormholeTypeLabel,
+import { bindCamera, branchKey, branchTarget, cameraBindings, cameraDrag, cameraGestures, cardWidth, cardHeight, chainIndex, chainTracks, isCutOff, isolatedRoots, isolatedChains, k162End, wormholeCode, wormholeMassRange, wormholeLifetime, remainingLifetime, wormholeTypeLabel,
   detachedMembers, hideChains, placementLinks, dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
 
 import { ships } from "./ships.js";
@@ -195,6 +195,10 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("Выделите несколько систем рамкой (Shift) и перенесите их в другую цепочку правой кнопкой мыши."),
+    t("Если закрепить отрезанную систему, вся её ветка уходит из прежней цепочки в новую."),
+    t("Сигнатуры можно отфильтровать по типу: например, показать только WH или только газ."),
+    t("Под названием K-space системы без своего имени показан регион."),
     t("Вход больше не слетает каждые 14 дней: он продлевается, пока вы пользуетесь картой."),
     t("В окне «Персонажи» видно, на кого открыт профиль: этот персонаж отмечен как основной."),
     t("В темах «Графит», «Ирис», «Тайга», «Лёд» и «Песок» статусы систем, время и масса связей теперь хорошо различаются."),
@@ -1228,7 +1232,7 @@ async function loadKspace() {
     // Keep the last reading across temporary ESI errors, but never indefinitely.
     for (const id of ids) {
       const old = state.kspace.get(id);
-      state.kspace.set(id, { ...(old?.ended * 1000 > now - 7200000 ? old : { faction: old?.faction }), refreshAt: now + 60000 });
+      state.kspace.set(id, { ...(old?.ended * 1000 > now - 7200000 ? old : { faction: old?.faction, region: old?.region }), refreshAt: now + 60000 });
     }
     queueDraw();
   } finally {
@@ -2278,11 +2282,19 @@ function renderInspector() {
   else if (group) {
     heading.append(elem("h2", "", countText(group.size, [t("система"), t("системы"), t("систем")])),
       elem("p", "source", state.map.nodes.filter((item) => group.has(item.id)).map((item) => item.name).join(", ")));
-    if ([...group].every(canRemove)) {
-      const actions = elem("div", "selection-actions");
-      actions.append(button(t("Удалить выделенные"), "button danger small", () => runAction(() => deleteSystems([...group]))));
-      heading.append(actions);
+    const actions = elem("div", "selection-actions");
+    if (canMoveSystems(group)) {
+      const move = button(t("Перенести в цепочку"), "button small", () => {
+        const rect = move.getBoundingClientRect();
+        openGroupMenu(group, rect.left, rect.bottom, move);
+      });
+      move.setAttribute("aria-haspopup", "menu");
+      actions.append(move);
     }
+    if ([...group].every(canRemove)) {
+      actions.append(button(t("Удалить выделенные"), "button danger small", () => runAction(() => deleteSystems([...group]))));
+    }
+    if (actions.childElementCount) heading.append(actions);
   }
 }
 
@@ -2556,6 +2568,42 @@ function openSignatureTypes(node, entry, anchor) {
   (menu.querySelector('[aria-checked="true"]') || menu.querySelector("button")).focus();
 }
 
+// An empty filter shows every type.
+function signatureFilter() {
+  try {
+    const kinds = JSON.parse(localStorage.getItem(signaturePreference("filter")) || "[]");
+    return new Set(kinds.filter(kind => signatureLabels.has(kind)));
+  } catch { return new Set(); }
+}
+
+function signatureFilterBar(signatures, filter) {
+  const counts = new Map();
+  for (const entry of signatures) {
+    const kind = entry.kind ?? "unknown";
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  if (counts.size < 2 && !filter.size) return null;
+  const bar = elem("div", "signature-filter");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", t("Показывать типы сигнатур"));
+  for (const [kind, label] of signatureLabels) {
+    const count = counts.get(kind);
+    if (!count && !filter.has(kind)) continue;
+    const chip = button(label, "", event => {
+      event.stopPropagation();
+      if (!filter.delete(kind)) filter.add(kind);
+      localStorage.setItem(signaturePreference("filter"), JSON.stringify([...filter]));
+      renderInspector();
+    });
+    chip.id = "signature-filter-" + kind;
+    chip.title = filter.has(kind) ? t("Убрать из фильтра") : t("Показать только выбранные типы");
+    chip.setAttribute("aria-pressed", String(filter.has(kind)));
+    if (count) chip.append(elem("small", "", String(count)));
+    bar.append(chip);
+  }
+  return bar;
+}
+
 function signatureSection(node) {
   const { box, content } = foldableSection("signatures", t("Сигнатуры"));
   box.classList.add("system-signatures");
@@ -2564,20 +2612,27 @@ function signatureSection(node) {
     signatureControls(box, content);
     bindSignatureDrop(content);
   }
-  const ids = (node.signatures || []).map(entry => entry.id);
+  const filter = signatureFilter();
+  const all = (node.signatures || []).map(entry => entry.id);
+  const shown = (node.signatures || []).filter(entry => !filter.size || filter.has(entry.kind ?? "unknown"));
+  // Hidden rows can be neither selected nor deleted.
+  const ids = shown.map(entry => entry.id);
   // Keep the selection by ID across live refreshes. New rows must never join it automatically.
   signatureSelection = {
     selected: new Set(ids.filter(id => signatureSelection?.selected.has(id))),
     anchor: signatureSelection?.anchor
   };
-  if (!ids.length) {
+  if (!all.length) {
     content.textContent = "Ctrl + V";
     content.classList.add("empty");
     signaturePasteHint(content, lazyDeleteEnabled());
     return box;
   }
+  const bar = signatureFilterBar(node.signatures, filter);
+  if (bar) content.append(bar);
   const table = elem("table");
   table.id = "signature-list";
+  table.hidden = !ids.length;
   table.setAttribute("role", "grid");
   table.setAttribute("aria-label", t("Сигнатуры системы"));
   table.setAttribute("aria-multiselectable", "true");
@@ -2588,7 +2643,7 @@ function signatureSection(node) {
   head.append(elem("th", "", "ID"), elem("th", "", t("Тип")), elem("th", "", t("Добавлено")));
   if (editable) box.querySelector(".signature-lazy").before(remove);
   const list = table.createTBody();
-  for (const entry of node.signatures) {
+  for (const entry of shown) {
     const row = list.insertRow();
     row.dataset.id = entry.id;
     row.dataset.addedAt = entry.added_at;
@@ -2635,8 +2690,8 @@ function signatureSection(node) {
     drawSelection();
   }
   function removeSelected() {
-    const keep = ids.filter(id => !signatureSelection.selected.has(id));
-    if (keep.length === ids.length) return;
+    const keep = all.filter(id => !signatureSelection.selected.has(id));
+    if (keep.length === all.length) return;
     content.focus({ preventScroll: true });
     clearSelection();
     saveSignatures(node, { ids: keep }, true);
@@ -2923,8 +2978,14 @@ function killName(kill, name, org, victim) {
 
 function killRow(kill) {
   const entry = elem("div", "kill-row");
-  const hull = pilotPopupIcon("hull", kill.ship_id);
+  const hull = elem("a", "kill-hull");
+  hull.href = "https://zkillboard.com/kill/" + kill.id + "/";
+  hull.target = "_blank";
+  hull.rel = "noopener noreferrer";
+  hull.tabIndex = -1; // The victim's name is the same link for the keyboard.
   hull.title = kill.ship || "";
+  hull.setAttribute("aria-label", kill.ship || "zKillboard");
+  hull.append(pilotPopupIcon("hull", kill.ship_id));
   const first = elem("div", "kill-victim");
   const victim = kill.victim || kill.ship || kill.victim_org?.corporation?.name || t("Структура");
   first.append(killName(kill, victim, kill.victim_org, true));
@@ -6628,7 +6689,7 @@ function updateMapCard(card, node) {
   card.tag.textContent = tag;
   card.tag.hidden = !tag;
   card.shattered.hidden = !isShattered(node);
-  card.tooltip = [node.name, node.label, canEditNode(node) && t("Двойной клик — настройки системы")].filter(Boolean).join(" · ");
+  card.tooltip = [node.name, node.label, intel?.region, statusInk && systemStatuses[node.status], canEditNode(node) && t("Двойной клик — настройки системы")].filter(Boolean).join(" · ");
   card.killCount = killCount;
   card.kills.hidden = !killCount;
   card.kills.textContent = killCount ? String(killCount) : "";
@@ -6657,9 +6718,11 @@ function updateMapCard(card, node) {
     card.badgeTitles.push({ title: effect, width: 1 });
   }
 
-  const subtitle = node.label || (statusInk && systemStatuses[node.status]) || "";
+  const status = statusInk && systemStatuses[node.status];
+  const region = intel?.region;
+  const subtitle = node.label || region || status || "";
   const caption = elem("span", "map-card-caption", subtitle);
-  caption.style.color = node.label ? "var(--caption)" : statusInk || "";
+  caption.style.color = node.label ? "var(--caption)" : region ? "var(--muted)" : statusInk || "";
   card.detail.replaceChildren();
   card.detail.append(caption);
   card.comment = null;
@@ -7386,6 +7449,41 @@ function originChoices(node) {
   });
 }
 
+const canMoveSystems = ids => canAdmin() && state.map.nodes.some(node => node.pinned)
+  && [...ids].some(id => nodeById(id) && !nodeById(id).pinned);
+
+async function moveSystems(ids, pin) {
+  const map = state.mapId;
+  const systems = [...ids].filter(id => nodeById(id));
+  const { body: moved } = await api(mapUrl("/origins"), { method: "PUT", body: { systems, origin: pin.id } });
+  if (state.mapId === map) await refreshAfterEdit();
+  notify(t("Перенесено в цепочку «") + (pin.label || pin.name) + "»: " + countText(moved, [t("система"), t("системы"), t("систем")])
+    + (moved < systems.length ? t(" · закреплённые пропущены (") + number.format(systems.length - moved) + ")" : ""));
+}
+
+function openGroupMenu(ids, clientX, clientY, anchor) {
+  closeContextMenu();
+  const menu = $("context-menu");
+  menu.setAttribute("aria-label", t("Действия на карте"));
+  const items = [];
+  if (canMoveSystems(ids)) {
+    items.push(elem("div", "context-title", t("Перенести в цепочку")));
+    for (const pin of state.map.nodes.filter(node => node.pinned)) {
+      items.push(contextAction(pin.label || pin.name, () => runAction(() => moveSystems(ids, pin)), "⚑", statusColors[pin.status]));
+    }
+  }
+  if ([...ids].every(canRemove)) {
+    if (items.length) items.push(elem("hr", "context-divider"));
+    items.push(contextAction(t("Удалить выделенные"), () => runAction(() => deleteSystems([...ids])), "×", "var(--red)"));
+  }
+  if (!items.length) return;
+  menu.replaceChildren(...items);
+  menuAnchor = anchor;
+  menu.hidden = false;
+  placeContextMenu(menu, clientX, clientY);
+  menu.querySelector("[role=menuitem]").focus();
+}
+
 const pendingWaypoints = new Set();
 function openRouteWaypoints(cell, destination, event, route = null) {
   event.preventDefault();
@@ -7474,7 +7572,8 @@ function buildSystemContextMenu(menu, node) {
   }
   if (canAdmin()) {
     menu.append(elem("hr", "context-divider"));
-    if (!node.pinned && node.origins.length) {
+    // A cut-off branch always becomes a chain of its own, so there is nothing to choose.
+    if (!node.pinned && node.origins.length && !isCutOff(node.id, state.map.nodes, state.map.links)) {
       menu.append(submenuItem(t("Закрепить"), "🔒︎", () => [
         contextAction(t("Добавить цепочку"), () => runAction(() => updateSystem(node, { pinned: true }, true)), "+"),
         contextAction(t("Отделить ветку"), () => runAction(() => updateSystem(node, { pinned: true, split_branch: true }, true)), "⑂"),
@@ -7509,6 +7608,8 @@ function openContextMenu(hit, clientX, clientY, anchor = canvas) {
   const node = hit.type === "node" ? nodeById(hit.id) : null;
   const link = hit.type === "link" ? linkById(hit.id) : null;
   if (!node && !link) return;
+  const group = selectedNodes();
+  if (node && group?.has(node.id)) return openGroupMenu(group, clientX, clientY, anchor);
   closeContextMenu();
   select(hit.type, hit.id);
   if (link) {
@@ -7783,10 +7884,12 @@ canvas.addEventListener("keydown", (event) => {
     event.preventDefault();
     setSelection(null);
   } else if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
-    if (!state.selection || selectedNodes()) return;
+    if (!state.selection) return;
     event.preventDefault();
     const bounds = mapView.getBoundingClientRect();
-    openContextMenu(state.selection, bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+    const group = selectedNodes();
+    openContextMenu(group ? { type: "node", id: [...group][0] } : state.selection,
+      bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
   } else if (["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(event.key) && state.map?.nodes.length) {
     event.preventDefault();
     const nodes = state.graph.nodes;

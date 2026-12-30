@@ -405,6 +405,18 @@ export function linkWarningBox({ time, shortTime, mass, iconWidth = 0 }, sizeWid
 
 const isKnownSpace = (node) => ["HS", "LS", "NS", "POCH"].includes(node.class);
 
+// A cut-off system has no path to any pinned system but itself.
+export function isCutOff(id, nodes, links) {
+  const adjacent = new Map(nodes.map(node => [node.id, []]));
+  for (const { a, b, lifetime } of links) {
+    if (lifetime === "closed") continue;
+    adjacent.get(a)?.push(b);
+    adjacent.get(b)?.push(a);
+  }
+  const reached = hopDistances(adjacent, id);
+  return !nodes.some(node => node.pinned && node.id !== id && reached.has(node.id));
+}
+
 // Each origin is counted separately even if a detached branch reaches a different pin.
 export function detachedMembers(nodes, adjacent) {
   const component = new Map(), detached = new Map();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cardHeight, cardWidth, detachedMembers, hideChains, hopDistances, manualGrid, manualLayout, placementLinks, projectLayout, radialLayout, treeLayout } from "../web/layout.js";
+import { cardHeight, cardWidth, detachedMembers, hideChains, hopDistances, isCutOff, manualGrid, manualLayout, placementLinks, projectLayout, radialLayout, treeLayout } from "../web/layout.js";
 
 const nodes = [1,2,3,4,5,6].map(id => ({
   id, pinned: id === 1 || id === 6, origins: id === 6 ? [6] : id === 5 ? [1,6] : [1]
@@ -111,4 +111,11 @@ test("focus includes detached members on a fresh client, hiding preserves shared
     assert.deepEqual([...visible.edges.keys()], [4]);
     assert.equal(hideChains(all, nodes, links, new Set([1,6])).points.size, 0);
   }
+});
+
+test("a system is cut off when no open link leads to another pin", () => {
+  assert.equal(isCutOff(3, nodes, links), false);
+  assert.equal(isCutOff(3, nodes, cut), true);
+  assert.equal(isCutOff(3, nodes, links.map(l => l.id === 1 ? { ...l, lifetime: "closed" } : l)), true);
+  assert.equal(isCutOff(3, nodes.map(n => ({ ...n, pinned: n.id === 3 })), cut), true);
 });

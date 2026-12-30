@@ -997,6 +997,29 @@ pub async fn set_chain_order(
     .await
 }
 
+#[derive(Deserialize)]
+pub struct ChainMove {
+    systems: Vec<i64>,
+    origin: i64,
+}
+
+pub async fn move_systems(
+    State(app): State<App>,
+    Path(map): Path<i64>,
+    headers: HeaderMap,
+    Json(input): Json<ChainMove>,
+) -> Api<Json<usize>> {
+    edit(app, headers, map, Role::Admin, move |db, _| {
+        Ok(Json(origins::reassign(
+            db,
+            map,
+            &input.systems,
+            input.origin,
+        )?))
+    })
+    .await
+}
+
 pub(crate) const TRADE_HUBS: [i64; 5] = [30000142, 30002187, 30002659, 30002053, 30002510];
 
 fn common_routes(db: &Connection, map: i64) -> Api<Vec<i64>> {
@@ -1260,7 +1283,7 @@ impl NodeEdit {
                 (map,system,pinned,&self.status,rally))?;
         }
         if let Some(pin) = pinned {
-            origins::pin_changed(db, map, system, pin, self.split_branch.unwrap_or(false))?;
+            origins::pin_changed(db, map, system, pin, self.split_branch)?;
         }
         if let Some(ids) = &self.origins {
             origins::set(db, map, system, ids)?;

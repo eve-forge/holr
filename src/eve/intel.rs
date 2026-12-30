@@ -220,6 +220,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     faction: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     alliance: Option<Option<String>>,
     ended: Option<i64>,
     npc: Option<u32>,
@@ -244,6 +246,7 @@ fn summary(
     let kills = |hour: &Hour| hour.counts.get(&id).copied().unwrap_or(0);
     Summary {
         faction: None,
+        region: None,
         alliance: owners.get(&id).cloned(),
         ended: current.map(|h| h.ended),
         npc: current.map(kills),
@@ -281,6 +284,10 @@ pub async fn systems(
                             .as_ref()
                             .ok()
                             .and_then(|c| c.empires.get(&id).copied()),
+                        region: catalog
+                            .as_ref()
+                            .ok()
+                            .and_then(|c| c.regions.get(&id).cloned()),
                         ..summary(
                             id,
                             &hours,

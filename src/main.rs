@@ -342,6 +342,7 @@ fn router(app: App) -> Router {
             get(maps::snapshot).delete(maps::delete_map),
         )
         .route("/api/maps/{map}/chain-order", put(maps::set_chain_order))
+        .route("/api/maps/{map}/origins", put(maps::move_systems))
         .route(
             "/api/maps/{map}/routes",
             get(maps::routes).put(maps::set_route),

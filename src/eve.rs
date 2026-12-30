@@ -77,6 +77,8 @@ struct Catalog {
     names: Vec<String>,
     by_id: HashMap<i64, usize>,
     empires: HashMap<i64, &'static str>,
+    // Region names of known space systems.
+    regions: HashMap<i64, String>,
 }
 
 // Regions of the four empires. Derelik and Khanid belong to Amarr vassals.
@@ -400,6 +402,7 @@ impl Eve {
                     names: systems.iter().map(|s| s.name.to_lowercase()).collect(),
                     sorted: systems,
                     empires: HashMap::new(),
+                    regions: HashMap::new(),
                 }),
             )
             .await;
@@ -489,6 +492,13 @@ impl Eve {
                     self.table::<SdeSystem>("mapSolarSystems"),
                     self.table::<SdeRegion>("mapRegions"),
                 )?;
+                let region_names: HashMap<_, _> =
+                    regions.iter().map(|r| (r.id, &r.name.en)).collect();
+                let known_space = systems
+                    .iter()
+                    .filter(|s| (30_000_000..31_000_000).contains(&s.id))
+                    .filter_map(|s| Some((s.id, (*region_names.get(&s.region)?).clone())))
+                    .collect();
                 let regions: HashMap<_, _> =
                     regions.into_iter().map(|r| (r.id, r.wh_class)).collect();
                 let empires = systems
@@ -531,6 +541,7 @@ impl Eve {
                     names,
                     by_id,
                     empires,
+                    regions: known_space,
                 }))
             })
             .await
@@ -1204,6 +1215,7 @@ fn system_search_ranks_exact_then_prefix_then_infix() {
         names: names.into(),
         by_id: HashMap::from([(102, 2)]),
         empires: HashMap::new(),
+        regions: HashMap::new(),
     };
     let ids = |q| {
         catalog
