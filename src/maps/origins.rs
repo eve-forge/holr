@@ -1,4 +1,4 @@
-use super::pinned_ids;
+use super::{pinned_ids, rows};
 use crate::{Api, Error};
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -119,12 +119,41 @@ pub(super) fn set(db: &Connection, map: i64, id: i64, roots: &[i64]) -> Api<()> 
     Ok(())
 }
 
+// Move systems from any chains to a single one. Pinned systems start chains of
+// their own, so they stay where they are. Returns the number of moved systems.
+pub(super) fn reassign(db: &Connection, map: i64, systems: &[i64], root: i64) -> Api<usize> {
+    let pins = pinned_ids(db, map)?;
+    if systems.is_empty() || !pins.contains(&root) {
+        return Err(Error::BAD);
+    }
+    let visible: HashSet<i64> = rows(
+        db,
+        "SELECT system_id FROM visible_nodes WHERE map_id=?",
+        map,
+        |r| r.get(0),
+    )?
+    .into_iter()
+    .collect();
+    let systems: HashSet<i64> = systems.iter().copied().collect();
+    if !systems.is_subset(&visible) {
+        return Err(Error::NOT_FOUND);
+    }
+    let mut moved = 0;
+    for id in systems {
+        if !pins.contains(&id) {
+            set(db, map, id, &[root])?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
 pub(super) fn pin_changed(
     db: &Connection,
     map: i64,
     id: i64,
     pinned: bool,
-    split: bool,
+    split: Option<bool>,
 ) -> Api<()> {
     let graph = adjacent(db, map)?;
     if !pinned {
@@ -156,6 +185,10 @@ pub(super) fn pin_changed(
                 });
             }
         }
+        // No path leads from here to another pin: the branch has been cut off.
+        // All of it follows the new pin instead of the chain it came from.
+        let cut_off = !distance.contains_key(&id);
+        let split = split.unwrap_or(cut_off);
         queue.push_back(id);
         let mut seen = HashSet::from([id]);
         while let Some(current) = queue.pop_front() {
@@ -170,7 +203,8 @@ pub(super) fn pin_changed(
                 (map, current, id),
             )?;
             for &next in graph.get(&current).into_iter().flatten() {
-                if distance.get(&next) > distance.get(&current) && seen.insert(next) {
+                let outward = cut_off || distance.get(&next) > distance.get(&current);
+                if outward && seen.insert(next) {
                     queue.push_back(next);
                 }
             }
@@ -228,6 +262,59 @@ mod tests {
         assert_eq!(origins[&31000488], [31001181, 31002238]);
         assert_eq!(origins[&31002487], [31001181]);
         assert_eq!(origins[&31001181], [31001181]);
+        Ok(())
+    }
+
+    #[test]
+    fn pinning_a_cut_off_branch_moves_all_of_it_to_the_new_chain() -> Api<()> {
+        let db = demo()?;
+        let pin = |id, split_branch| {
+            NodeEdit {
+                pinned: Some(true),
+                split_branch,
+                ..Default::default()
+            }
+            .save_fields(&db, 1, id)
+        };
+        pin(31001181, None)?;
+        assert_eq!(read(&db, 1)?[&31002487], [31001181]);
+        db.execute(
+            "DELETE FROM links WHERE 31000488 IN (a,b) AND 31002487 NOT IN (a,b)",
+            [],
+        )?;
+        let before = read(&db, 1)?;
+        let branch = [31000488, 31002487];
+        pin(31000488, None)?;
+        let after = read(&db, 1)?;
+        for (id, roots) in &after {
+            if branch.contains(id) {
+                assert_eq!(roots, &[31000488]);
+            } else {
+                assert_eq!(roots, &before[id]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn several_systems_move_to_one_chain_but_pins_stay() -> Api<()> {
+        let db = demo()?;
+        for id in [31001181, 31000488] {
+            NodeEdit {
+                pinned: Some(true),
+                ..Default::default()
+            }
+            .save_fields(&db, 1, id)?;
+        }
+        let systems = [31002487, 31002238, 31001181, 31002238];
+        assert_eq!(reassign(&db, 1, &systems, 31000488)?, 2);
+        let origins = read(&db, 1)?;
+        assert_eq!(origins[&31002487], [31000488]);
+        assert_eq!(origins[&31002238], [31000488]);
+        assert_eq!(origins[&31001181], [31001181]);
+        assert!(reassign(&db, 1, &[], 31000488).is_err());
+        assert!(reassign(&db, 1, &[31002238], 31002487).is_err());
+        assert!(reassign(&db, 1, &[31002238, 1], 31000488).is_err());
         Ok(())
     }
 

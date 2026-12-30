@@ -528,6 +528,7 @@ mod tests {
         };
         for (path, body) in [
             ("chain-order", json!({"previous":[],"systems":[31001183]})),
+            ("origins", json!({"systems":[31001181],"origin":31001183})),
             ("visibility", json!({"require_tracking":false})),
             ("visibility", json!({"auto_archive_on_collapse":true})),
             ("members", json!({"user":3,"role":"admin"})),

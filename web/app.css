@@ -1007,6 +1007,11 @@ body > .signature-undo { position: fixed; bottom: 56px; left: 50%; transform: tr
 .system-signatures td { border-top: 1px solid var(--divider); }
 .system-signatures td:first-child { font-family: var(--mono); }
 .system-signatures td:nth-child(2) { max-width: 100px; padding: 0; }
+.signature-filter { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px 2px; cursor: default; }
+.signature-filter button { padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); font-size: .73rem; }
+.signature-filter button:hover { color: var(--text); background: var(--hover); }
+.signature-filter button[aria-pressed="true"] { color: var(--cyan); border-color: var(--cyan); background: var(--selected); }
+.signature-filter small { margin-left: 4px; font-size: inherit; opacity: .75; }
 .signature-type {
   display: block; width: 100%; padding: 3px 4px; text-align: left; color: inherit;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1036,6 +1041,8 @@ body > .signature-undo { position: fixed; bottom: 56px; left: 50%; transform: tr
 .kill-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; gap: 7px; padding: 3px 0; font-size: .8rem; line-height: 16px; }
 .kill-row + .kill-row { border-top: 1px solid var(--divider); }
 .kill-row .map-pilot-icon { width: 28px; height: 28px; }
+.kill-hull { border-radius: 4px; }
+.kill-hull:hover { outline: 1px solid var(--cyan); }
 .kill-victim, .kill-killer { display: flex; gap: 6px; align-items: baseline; }
 .kill-name { color: inherit; outline-offset: 0; }
 .kill-name:hover, .kill-name:focus-visible { color: var(--cyan); }
