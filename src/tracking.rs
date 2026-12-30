@@ -2054,7 +2054,7 @@ mod tests {
                 ship_name: Some("Private hull".into()),
             });
             tracker.save(&app, Some(true), "ok", None).await?;
-            let axum::Json(session) = auth::session(State(app.clone()), HeaderMap::new()).await?;
+            let axum::Json(session) = auth::profile(State(app.clone()), HeaderMap::new()).await?;
             let pilot = session["characters"]
                 .as_array()
                 .unwrap()

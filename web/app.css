@@ -1221,6 +1221,7 @@ dialog.floating .dialog-heading:active { cursor: grabbing; }
 .tracking-toggle input { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--cyan); }
 .roster-location { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; overflow-wrap: anywhere; }
 .roster-location:is(:hover, :focus-visible) { color: var(--cyan); }
+.main-pilot { margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; color: var(--cyan); font-size: .72rem; font-weight: 650; }
 dialog:has(.account-characters) { width: min(600px, calc(100% - 20px)); padding: 12px; }
 #dialog-body:has(.account-characters) { display: flex; flex-direction: column; max-height: calc(90dvh - 26px); }
 #dialog-body:has(.account-characters) .dialog-heading { padding-bottom: 0; }

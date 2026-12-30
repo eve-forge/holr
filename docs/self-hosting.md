@@ -9,6 +9,8 @@ Register an application at [EVE Developers](https://developers.eveonline.com/). 
 - `esi-location.read_ship_type.v1`
 - `esi-ui.write_waypoint.v1` - setting the destination in EVE.
 
+A sign-in lasts 400 days, the longest cookie lifetime browsers allow, and each visit extends it. Signing out ends it at once.
+
 For optional **Read fit**, also enable `esi-assets.read_assets.v1`, `esi-skills.read_skills.v1` and `esi-clones.read_implants.v1` in the EVE application. HOLR requests these separately when a pilot uses Read fit. Manual settings work without these permissions. The server stores an encrypted refresh token and the resulting ship parameters. It discards the asset list, skills and implants after calculation.
 
 Read fit uses a cached ESI snapshot (assets can lag by an hour). Check the estimates after refitting. Active boosters, fleet bonuses and mutated attributes are outside this calculation. Hot mass uses the single afterburner or microwarpdrive that adds the most mass. If none is detected, enter hot mass manually. After updating the ship catalogue, run `python tools/update-fit.py` to rebuild the matching travel modifiers from the CCP SDE.

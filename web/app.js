@@ -195,6 +195,8 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("Вход больше не слетает каждые 14 дней: он продлевается, пока вы пользуетесь картой."),
+    t("В окне «Персонажи» видно, на кого открыт профиль: этот персонаж отмечен как основной."),
     t("В темах «Графит», «Ирис», «Тайга», «Лёд» и «Песок» статусы систем, время и масса связей теперь хорошо различаются."),
     t("Новые киллы появляются на карте почти сразу, без задержки до часа."),
     t("В панели системы рядом со статиками показана их общая масса."),
@@ -4937,7 +4939,7 @@ function renderCharacters() {
   const characters = myCharacters();
   const total = characters.filter(pilot => pilot.status !== "revoked").length;
   $("account-button").querySelector("span").textContent = total ? t("Персонажи · ") + total : t("Персонажи");
-  $("account-button").title = total ? t("Авторизовано ") + total : t("Персонажи");
+  $("account-button").title = t("Профиль · ") + state.me.user.name + (total ? " · " + t("Авторизовано ") + total : "");
   const online = characters.filter(pilot => pilotStatus(pilot) === "online");
   const onlyOnline = characters.length > 1 && localStorage.getItem(stripPreference()) === "true";
   onlineCharacters.hidden = characters.length < 2;
@@ -5063,6 +5065,11 @@ function characterEntry(character, editInline, tracking) {
   portrait.querySelector("img")?.setAttribute("draggable", "false");
   portrait.append(elem("i", "status"));
   const name = elem("span", "", character.name);
+  if (character.id === state.me.user.id) {
+    const main = elem("b", "main-pilot", t("Основной"));
+    main.title = t("Профиль открыт на этого персонажа. Входите в HOLR им.");
+    name.append(main);
+  }
   name.append(elem("small", "", characterDetail(character)));
   locate.append(portrait, name);
   label.append(locate);
@@ -5456,7 +5463,13 @@ function accountRoster(box, restore) {
 function accountDialog(restore, notice) {
   const box = openDialog(t("Персонажи"));
   if (state.me.demo) box.append(elem("p", "dialog-note", t("Демо · Для авторизации через EVE требуется SSO.")));
-  else box.append(elem("p", "dialog-note", t("ID для приглашения в карту · ") + state.me.user.id));
+  else {
+    const profile = elem("p", "dialog-note", t("Профиль · "));
+    const extra = state.me.characters.filter(c => c.id !== state.me.user.id).length;
+    profile.append(elem("strong", "", state.me.user.name),
+      (extra ? t(" · дополнительных: ") + extra : "") + t(" · ID для приглашения в карту: ") + state.me.user.id);
+    box.append(profile);
+  }
   if (notice) box.append(elem("p", "roster-notice", notice));
   const remember = accountRoster(box, restore);
   const link = eveCharacterLink();
@@ -8161,7 +8174,9 @@ async function start() {
   let roster, notice;
   if (auth) {
     history.replaceState(null, "", "/");
-    if (auth === "linked") notice = t("Этот пилот уже привязан или сменил владельца.");
+    if (auth === "linked") notice = (state.me.user ? t("Вы вошли как ") + state.me.user.name + ". " : "")
+      + t("Выбранный пилот уже привязан к другому профилю HOLR. Чтобы работать от его имени, выйдите и войдите им через EVE.");
+    if (auth === "owner_changed") notice = t("У этого персонажа сменился владелец в EVE, поэтому вход в его профиль закрыт. Напишите администратору HOLR.");
     if (auth === "failed") notice = t("Не удалось завершить авторизацию EVE.");
     if (fitReturn && (!state.me.user || pending?.user !== state.me.user.id)) {
       notice = t("Запрос фита истёк или открыт в другом сеансе. Начните заново.");

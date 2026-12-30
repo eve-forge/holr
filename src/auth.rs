@@ -32,7 +32,10 @@ const SCOPES: [&str; 4] = [
     "esi-location.read_ship_type.v1",
     "esi-ui.write_waypoint.v1",
 ];
-const SESSION_AGE: i64 = 14 * 86400;
+// The longest cookie lifetime browsers allow. Each visit starts it again.
+const SESSION_AGE: i64 = 400 * 86400;
+const SESSION_RENEWAL: i64 = 86400;
+const OWNER_CHANGED: Error = Error(StatusCode::CONFLICT, "owner_changed");
 
 struct CharacterAccess {
     secret: Vec<u8>,
@@ -613,7 +616,8 @@ fn oauth_cookie(state: &str) -> String {
     format!("oauth-{}", hash(state))
 }
 
-fn callback_error(mode: &str, status: StatusCode) -> &'static str {
+fn callback_error(mode: &str, error: &Error) -> &'static str {
+    let status = error.0;
     if mode.contains(":fit:") {
         if status == StatusCode::UNPROCESSABLE_ENTITY {
             "/?auth=fit_wrong"
@@ -622,6 +626,8 @@ fn callback_error(mode: &str, status: StatusCode) -> &'static str {
         }
     } else if mode.contains(':') {
         "/?auth=reconnect_failed"
+    } else if error.1 == OWNER_CHANGED.1 {
+        "/?auth=owner_changed"
     } else if status == StatusCode::CONFLICT {
         "/?auth=linked"
     } else {
@@ -647,7 +653,7 @@ pub async fn callback(
         Ok(result) => result,
         Err(error) => {
             tracing::warn!(status = %error.0, "SSO callback was not completed");
-            (None, callback_error(mode, error.0))
+            (None, callback_error(mode, &error))
         }
     };
     let mut response = if mode.contains(":fit:") {
@@ -785,7 +791,7 @@ async fn complete_login(
                 .optional()?
                 .flatten();
             if account_owner.is_some_and(|hash| hash != claims.owner) {
-                return Err(Error::CONFLICT);
+                return Err(OWNER_CHANGED);
             }
             crate::history::by(&tx, owner, || {
                 store_tracking(&tx, owner, id, &claims.name, key)
@@ -807,7 +813,7 @@ async fn complete_login(
             (id, &claims.name, &claims.owner),
         )?;
         if changed == 0 {
-            return Err(Error::CONFLICT);
+            return Err(OWNER_CHANGED);
         }
         crate::history::by(&tx, id, || store_tracking(&tx, id, id, &claims.name, key))?;
         tx.execute("DELETE FROM sessions WHERE expires<=?", [now()])?;
@@ -884,7 +890,37 @@ pub struct Character {
     group: Option<String>,
 }
 
-pub async fn session(State(app): State<App>, headers: HeaderMap) -> Api<Json<serde_json::Value>> {
+pub async fn session(State(app): State<App>, headers: HeaderMap) -> Api<Response> {
+    let mut response = profile(State(app.clone()), headers.clone())
+        .await?
+        .into_response();
+    if let Some(sso) = app.sso.as_ref()
+        && let Some(token) = session_token(&headers, sso)
+        && let Some(value) = cookie(&headers, &sso.cookie("session"))
+        && renew(&app, token).await?
+    {
+        sso.set_cookie(&mut response, "session", value, SESSION_AGE)?;
+    }
+    Ok(response)
+}
+
+// Once a day is enough to keep an active session alive without a write per visit.
+async fn renew(app: &App, token: String) -> Api<bool> {
+    app.db(move |db| {
+        let time = now();
+        let renewed = db.execute(
+            "UPDATE sessions SET expires=?1 WHERE token=?2 AND expires>?3 AND expires<=?1-?4",
+            (time + SESSION_AGE, token, time, SESSION_RENEWAL),
+        )?;
+        Ok(renewed != 0)
+    })
+    .await
+}
+
+pub(crate) async fn profile(
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Api<Json<serde_json::Value>> {
     let demo = app.sso.is_none();
     let id = match user(&app, &headers).await {
         Ok(id) => id,
@@ -1025,7 +1061,7 @@ mod tests {
             headers.insert(header::COOKIE, cookies[i].parse().unwrap());
             headers
         };
-        let Json(first) = session(State(app.clone()), headers(0)).await?;
+        let Json(first) = profile(State(app.clone()), headers(0)).await?;
         assert_eq!(first["language"], "en");
         assert_eq!(
             set_language(
@@ -1038,8 +1074,8 @@ mod tests {
             .await?,
             StatusCode::NO_CONTENT
         );
-        let Json(first) = session(State(app.clone()), headers(0)).await?;
-        let Json(second) = session(State(app.clone()), headers(1)).await?;
+        let Json(first) = profile(State(app.clone()), headers(0)).await?;
+        let Json(second) = profile(State(app.clone()), headers(1)).await?;
         assert_eq!(first["language"], "ru");
         assert_eq!(second["language"], "en");
         assert!(
@@ -1072,9 +1108,66 @@ mod tests {
             }),
         )
         .await?;
-        let Json(first) = session(State(app), headers(0)).await?;
+        let Json(first) = profile(State(app), headers(0)).await?;
         assert_eq!(first["language"], "en");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn visits_renew_a_live_session_once_a_day() -> Api<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch("INSERT INTO users(id,name) VALUES(1,'One'),(2,'Two'),(3,'Three')")?;
+        let (sso, cookies) = test_sessions(&db, "http://localhost");
+        db.execute("UPDATE sessions SET expires=? WHERE user_id=2", [now() - 1])?;
+        let app = App {
+            live: crate::live::Hub::install(&db)?,
+            db: Arc::new(std::sync::Mutex::new(db)),
+            db_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            eve: Arc::new(crate::eve::Eve::new().unwrap()),
+            sso: Some(Arc::new(sso)),
+            snapshots: moka::sync::Cache::new(8),
+        };
+        let visit = async |i: usize| -> Api<Option<String>> {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::COOKIE, cookies[i].parse().unwrap());
+            let response = session(State(app.clone()), headers).await?;
+            let cookie = response.headers().get(header::SET_COOKIE);
+            Ok(cookie.map(|value| value.to_str().unwrap().to_owned()))
+        };
+        let renewed = visit(0).await?.unwrap();
+        assert!(renewed.starts_with(&format!("{};", cookies[0])));
+        assert!(renewed.contains("Max-Age=34560000;"));
+        assert_eq!(visit(0).await?, None);
+        // An expired session stays expired.
+        assert_eq!(visit(1).await?, None);
+        let left = |user: i64| {
+            app.db(move |db| {
+                Ok(db.query_row(
+                    "SELECT expires FROM sessions WHERE user_id=?",
+                    [user],
+                    |r| r.get::<_, i64>(0),
+                )? - now())
+            })
+        };
+        assert!(left(1).await? > SESSION_AGE - 60);
+        assert!(left(2).await? < 0);
+        assert!(left(3).await? <= 120);
+        Ok(())
+    }
+
+    #[test]
+    fn a_linked_pilot_and_a_changed_owner_are_reported_apart() {
+        assert_eq!(
+            callback_error("login", &OWNER_CHANGED),
+            "/?auth=owner_changed"
+        );
+        assert_eq!(callback_error("session", &Error::CONFLICT), "/?auth=linked");
+        assert_eq!(callback_error("session", &Error::LOGIN), "/?auth=failed");
+        assert_eq!(
+            callback_error("session:2", &OWNER_CHANGED),
+            "/?auth=reconnect_failed"
+        );
     }
 
     #[tokio::test]
@@ -1171,7 +1264,7 @@ mod tests {
             .await
             .is_err()
         );
-        let Json(profile) = session(State(app.clone()), headers).await?;
+        let Json(profile) = profile(State(app.clone()), headers).await?;
         assert_eq!(profile["characters"].as_array().unwrap().len(), 2);
         assert!(
             profile["characters"]
