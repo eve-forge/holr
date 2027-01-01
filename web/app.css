@@ -461,6 +461,9 @@ h1, h2, h3, p { margin: 0; }
 .list-pilot-counts > span { min-width: 16px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; text-align: center; }
 .list-pilot-counts .pilot-online { color: var(--amber); background: color-mix(in srgb, var(--amber) 12%, var(--pane)); border-color: var(--amber); }
 .dialog-form { display: grid; gap: 10px; }
+.jump-route { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 6px; }
+.jump-skills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.jump-flags { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 label { display: grid; gap: 5px; color: var(--muted); font-size: .875rem; }
 input, select, textarea { width: 100%; min-width: 0; color: var(--text); background: var(--background); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; min-height: 35px; }
 input::placeholder, textarea::placeholder { color: var(--dim); }

@@ -32,7 +32,7 @@ test("English translates UI and errors, not names or unknown user data", () => {
 test("all translated message literals have an English entry", () => {
   setLocale("en");
   try {
-    for (const name of ["app.js", "layout.js", "themes.js", "travel.js"]) {
+    for (const name of ["app.js", "layout.js", "themes.js", "travel.js", "jump.js"]) {
       const file = readFileSync(new URL("../web/" + name, import.meta.url), "utf8");
       for (const match of file.matchAll(/\bt\(("(?:\\.|[^"\\])*")\)/g)) {
         const source = JSON.parse(match[1]);

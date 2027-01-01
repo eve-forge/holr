@@ -269,6 +269,15 @@ fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/jump.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/jump.js"),
+                )
+            }),
+        )
+        .route(
             "/ships.js",
             get(|| async {
                 asset(
