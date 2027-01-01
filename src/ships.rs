@@ -126,7 +126,7 @@ pub fn pending(db: &Connection, user: i64) -> Api<Vec<Value>> {
     let mut stmt = db.prepare_cached(
         "SELECT q.jump_id,p.character_name,p.ship,p.mass_t,q.hot_mass_t,p.observed_at,
         CASE WHEN p.outbound THEN a.name ELSE b.name END,CASE WHEN p.outbound THEN b.name ELSE a.name END,
-        l.code,q.character_id,p.outbound
+        l.code,q.character_id,p.outbound,json_group_array(l.id)
         FROM account_characters c JOIN roller_pending q ON c.character_id=q.character_id
         JOIN passages p ON p.id=q.passage_id JOIN links l ON l.id=p.link_id
         JOIN nodes a ON a.map_id=l.map_id AND a.system_id=l.a JOIN nodes b ON b.map_id=l.map_id AND b.system_id=l.b
@@ -141,7 +141,8 @@ pub fn pending(db: &Connection, user: i64) -> Api<Vec<Value>> {
             "ship": r.get::<_,String>(2)?, "cold": r.get::<_,i64>(3)?,
             "hot": r.get::<_,i64>(4)?, "time": r.get::<_,i64>(5)?,
             "from": r.get::<_,String>(6)?, "to": r.get::<_,String>(7)?, "code": r.get::<_,String>(8)?,
-            "character_id": r.get::<_,i64>(9)?, "outbound": r.get::<_,bool>(10)?
+            "character_id": r.get::<_,i64>(9)?, "outbound": r.get::<_,bool>(10)?,
+            "links": serde_json::from_str::<Value>(&r.get::<_,String>(11)?).unwrap_or_default()
         }))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

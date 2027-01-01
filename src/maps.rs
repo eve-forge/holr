@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::LazyLock};
 
 mod lifecycle;
+mod mass;
 pub(crate) mod origins;
 pub(crate) mod permissions;
 pub use lifecycle::{check_mass, initialize, run_expiry};
@@ -256,6 +257,7 @@ pub fn migrate_link_settings(db: &mut Connection) -> rusqlite::Result<()> {
             (SELECT map_id FROM links WHERE mass_state='unknown' AND kind<>'gate');
          UPDATE links SET mass_state='fresh' WHERE mass_state='unknown' AND kind<>'gate';",
     )?;
+    mass::migrate(&tx)?;
     lifecycle::migrate(&tx)?;
     tx.commit()
 }
@@ -572,7 +574,8 @@ struct Link {
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<i64>,
     mass_state: String,
-    mass_floor: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mass: Option<mass::Estimate>,
     save_mass: bool,
     auto_size: bool,
     total_mass_t: Option<i64>,
@@ -626,7 +629,7 @@ impl Link {
         }
     }
 
-    fn apply_passage_mass(&mut self, endpoints: &HashMap<i64, Endpoint>) {
+    fn apply_passage_mass(&mut self, endpoints: &HashMap<i64, Endpoint>, checks: &[mass::Check]) {
         if self.kind == "gate" {
             self.total_mass_t = None;
             return;
@@ -642,27 +645,14 @@ impl Link {
             .map(|t| [t, t])
             .or_else(|| self.capacity_range(endpoints));
         self.mass_range_t = capacity.filter(|[min, max]| min != max);
-        if self.passed_t == 0 {
-            return;
-        }
-        // Keep the conservative upper bound for passage warnings.
-        let Some([_, total]) = capacity else {
+        let Some(nominal) = capacity else {
             return;
         };
-        let passed = i128::from(self.passed_t) * 10;
-        let total = i128::from(total);
-        self.mass_floor = if passed > total * 9 {
-            Some("critical")
-        } else if passed > total * 5 {
-            Some("reduced")
-        } else {
-            None
-        };
-        if let Some(floor) = self.mass_floor
-            && self.mass_state != "critical"
-        {
-            self.mass_state = floor.into();
+        let (state, estimate) = mass::estimate(nominal, self.passed_t, &self.mass_state, checks);
+        if self.passed_t > 0 || !checks.is_empty() {
+            self.mass_state = state.into();
         }
+        self.mass = Some(estimate);
     }
 
     fn capacity_range(&self, endpoints: &HashMap<i64, Endpoint>) -> Option<[i64; 2]> {
@@ -859,7 +849,7 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
             let auto_lifetime = lifecycle::automatic(&r.get::<_, String>(6)?);
             let lifetime_window = end.map(|end| [early.unwrap_or(end).min(end), end]);
             Ok(Link { editable:None, id:r.get(0)?, a:r.get(1)?, b:r.get(2)?, signature:r.get(3)?, code, kind, inferred_code:None, inferred_total_mass_t:None,
-                lifetime:lifetime.into(), auto_lifetime, first_seen_at:r.get(16)?, lifetime_window, expires_at, mass_state:r.get(7)?, mass_floor:None, total_mass_t:r.get(8)?, mass_range_t:None, auto_size:r.get(18)?, max_jump_t, direction:r.get(10)?,
+                lifetime:lifetime.into(), auto_lifetime, first_seen_at:r.get(16)?, lifetime_window, expires_at, mass_state:r.get(7)?, mass:None, total_mass_t:r.get(8)?, mass_range_t:None, auto_size:r.get(18)?, max_jump_t, direction:r.get(10)?,
                 observed_at:r.get(11)?, passed_t:r.get(12)?, count:r.get(13)?, save_mass:r.get(14)?, manual_count:r.get(15)?, has_estimate:r.get(20)? })
         })?;
     let endpoints: HashMap<_, _> = nodes
@@ -874,6 +864,7 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
             )
         })
         .collect();
+    let checks = mass::load(db, map)?;
     for link in &mut links {
         // Also cover legacy and restored links without rewriting map history.
         if let Some((a, b)) = endpoints.get(&link.a).zip(endpoints.get(&link.b)) {
@@ -888,7 +879,7 @@ fn read_snapshot(db: &Connection, map: i64, name: String, revision: i64) -> Api<
             }
             link.inferred_code = link.infer_code(a, b);
         }
-        link.apply_passage_mass(&endpoints);
+        link.apply_passage_mass(&endpoints, checks.get(&link.id).map_or(&[], Vec::as_slice));
         if link.total_mass_t.is_none() {
             link.inferred_total_mass_t = link.inferred_code.and_then(wormholes::total_mass);
         }
@@ -1985,6 +1976,7 @@ impl LinkSettings {
         {
             return Err(Error::BAD);
         }
+        let seen = self.mass_state.clone();
         let affects_timer = self.kind.is_some()
             || self.code.is_some()
             || self.direction.is_some()
@@ -2054,6 +2046,9 @@ impl LinkSettings {
         )?)?;
         if affects_timer {
             lifecycle::recalculate(db, link, Some(now()))?;
+        }
+        if let Some(state) = seen {
+            mass::observe(db, link, &state)?;
         }
         Ok(StatusCode::NO_CONTENT)
     }
@@ -2199,6 +2194,9 @@ fn insert_link(db: &Connection, map: i64, input: &LinkInput, observed_at: i64) -
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?6<>'gate' THEN ?12 END,?14)",
         params![map,a,b,f.signature,f.code,kind,lifetime,f.mass_state,f.total_mass_t,jump,f.direction,observed_at,f.save_mass.unwrap_or(false),size_cleared])?;
     let link = db.last_insert_rowid();
+    if f.mass_state != "fresh" {
+        mass::observe(db, link, &f.mass_state)?;
+    }
     lifecycle::recalculate(db, link, None)?;
     origins::inherit(db, map, *a, *b)?;
     Ok(link)
@@ -2560,11 +2558,15 @@ pub async fn edit_link(
                         fields.max_jump_t = Some(c1_jump_limit(&fields.code));
                     }
                 }
+                let before: Option<String> = db.query_row("SELECT mass_state FROM links WHERE id=?", [link], |r| r.get(0)).optional()?;
                 changed(db.execute("UPDATE links SET signature=?,code=?,kind=?,lifetime=?,mass_state=?,total_mass_t=?,max_jump_t=?,direction=?,observed_at=?,save_mass=COALESCE(?12,save_mass),
                     first_seen_at=CASE WHEN kind='gate' AND ?3<>'gate' THEN COALESCE(first_seen_at,?9) ELSE first_seen_at END
                     WHERE map_id=?10 AND id=?11 AND EXISTS (SELECT 1 FROM visible_links WHERE map_id=?10 AND id=?11)",
                     params![fields.signature,fields.code,fields.kind,fields.lifetime,fields.mass_state,fields.total_mass_t,
                         fields.max_jump_t,fields.direction,now(),map,link,fields.save_mass])?)?;
+                if before.as_ref() != Some(&fields.mass_state) {
+                    mass::observe(db, link, &fields.mass_state)?;
+                }
                 lifecycle::recalculate(db, link, Some(now()))?;
                 Ok::<_, Error>(StatusCode::NO_CONTENT)
             }
@@ -2591,11 +2593,27 @@ pub async fn remove_link(
     .await
 }
 
+// A pilot saw the hole close. Unlike a removal by hand it counts as a collapse,
+// so an empty branch can be archived.
+pub async fn collapse_link(
+    State(app): State<App>,
+    Path((map, link)): Path<(i64, i64)>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    edit(app, headers, map, Role::Guest, move |db, user| {
+        Scope::load(db, map, user)?.link(link, true)?;
+        check_link(db, map, link, false)?;
+        lifecycle::close(db, link, now(), "rolled")?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
 fn check_link(db: &Connection, map: i64, link: i64, archived: bool) -> Api<()> {
     let kind: String = db
         .query_row(
             "SELECT kind FROM visible_links WHERE map_id=?1 AND id=?2
-             UNION ALL SELECT kind FROM links l WHERE ?3 AND map_id=?1 AND id=?2 AND close_reason='mass'
+             UNION ALL SELECT kind FROM links l WHERE ?3 AND map_id=?1 AND id=?2 AND close_reason IN ('mass','rolled')
              AND NOT EXISTS (SELECT 1 FROM map_node_deletion_items d WHERE d.map_id=l.map_id
                  AND d.system_id IN (l.a,l.b) AND d.restored_at IS NULL
                  AND NOT EXISTS (SELECT 1 FROM mass_deletions md
@@ -3402,9 +3420,9 @@ mod tests {
         hot.save(&db, 1, 2, first)?;
         let link = || -> Api<_> {
             let l = read_snapshot(&db, 1, "test".into(), 1)?.links.remove(1);
-            Ok((l.count, l.passed_t, l.manual_count, l.mass_floor))
+            Ok((l.count, l.passed_t, l.manual_count, l.mass_state))
         };
-        assert_eq!(link()?, (2, 302000, 1, Some("reduced")));
+        assert_eq!(link()?, (2, 302000, 1, "reduced".into()));
         assert_eq!(
             db.query_row(
                 "SELECT observed_at FROM passages WHERE link_id=2 AND source='manual'",
@@ -3421,7 +3439,50 @@ mod tests {
             StatusCode::CONFLICT
         );
         fix(101001, 201000, "manual").save(&db, 1, 2, first)?;
-        assert_eq!(link()?, (2, 202001, 1, None));
+        assert_eq!(link()?, (2, 202001, 1, "fresh".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_pilot_observation_corrects_the_state_and_a_rolled_hole_stays_closed() -> Api<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        seed_demo(&mut db)?;
+        crate::history::install(&db)?;
+        db.execute_batch(
+            "UPDATE links SET total_mass_t=3000000,max_jump_t=375000 WHERE id=5;
+             INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at)
+             VALUES(5,'A','Typhoon',1400000,1,1),(5,'A','Typhoon',1400000,0,2);",
+        )?;
+        let hole = || -> Api<_> {
+            let link = read_snapshot(&db, 1, "test".into(), 1)?.links.remove(4);
+            assert_eq!(link.id, 5);
+            Ok((
+                link.mass_state,
+                serde_json::to_value(link.mass).unwrap()["ask"].clone(),
+            ))
+        };
+        let look = |state: &str| {
+            let json = format!(r#"{{"mass_state":"{state}"}}"#);
+            let settings: LinkSettings = serde_json::from_str(&json).unwrap();
+            settings.save(&db, 1, 5)
+        };
+        assert_eq!(hole()?, ("critical".into(), true.into()));
+        look("reduced")?;
+        assert_eq!(hole()?, ("reduced".into(), false.into()));
+        look("critical")?;
+        assert_eq!(hole()?, ("critical".into(), false.into()));
+
+        lifecycle::close(&db, 5, now(), "rolled")?;
+        let passage: i64 = db.query_row("SELECT max(id) FROM passages", [], |r| r.get(0))?;
+        let correction = PassageCorrection {
+            mass_t: 1,
+            expected_mass_t: 1400000,
+            expected_source: "manual".into(),
+        };
+        correction.save(&db, 1, 5, passage)?;
+        let links = read_snapshot(&db, 1, "test".into(), 1)?.links;
+        assert!(links.iter().all(|link| link.id != 5));
         Ok(())
     }
 
@@ -3437,35 +3498,35 @@ mod tests {
         )?;
         let status = || -> Api<_> {
             let link = read_snapshot(&db, 1, "test".into(), 1)?.links.remove(0);
-            Ok((link.mass_state, link.mass_floor))
+            Ok(link.mass_state)
         };
-        assert_eq!(status()?, ("fresh".into(), None));
+        assert_eq!(status()?, "fresh");
         db.execute(
             "UPDATE passages SET mass_t=250001 WHERE link_id=1 AND source='esi'",
             [],
         )?;
-        assert_eq!(status()?, ("reduced".into(), Some("reduced")));
+        assert_eq!(status()?, "reduced");
         db.execute("UPDATE links SET mass_state='critical' WHERE id=1", [])?;
-        assert_eq!(status()?, ("critical".into(), Some("reduced")));
+        assert_eq!(status()?, "critical");
         db.execute_batch(
             "UPDATE links SET mass_state='fresh' WHERE id=1;
              UPDATE passages SET mass_t=300000 WHERE link_id=1;
              INSERT INTO passages(link_id,character_name,ship,mass_t,outbound,observed_at)
              VALUES(1,'C','Ship',300000,1,3);",
         )?;
-        assert_eq!(status()?, ("reduced".into(), Some("reduced")));
+        assert_eq!(status()?, "reduced");
         db.execute(
             "UPDATE passages SET mass_t=300001 WHERE link_id=1 AND source='esi'",
             [],
         )?;
-        assert_eq!(status()?, ("critical".into(), Some("critical")));
+        assert_eq!(status()?, "critical");
         db.execute(
             "UPDATE passages SET mass_t=100000,source='manual' WHERE link_id=1 AND source='esi'",
             [],
         )?;
-        assert_eq!(status()?, ("reduced".into(), Some("reduced")));
+        assert_eq!(status()?, "reduced");
         db.execute("UPDATE links SET kind='gate' WHERE id=1", [])?;
-        assert_eq!(status()?, ("fresh".into(), None));
+        assert_eq!(status()?, "fresh");
         Ok(())
     }
 
@@ -3558,7 +3619,6 @@ mod tests {
         assert_eq!(ambiguous.passed_t, 0);
         assert_eq!(ambiguous.mass_range_t, Some([2_000_000, 3_000_000]));
         assert_eq!(ambiguous.total_mass_t, None);
-        assert_eq!(ambiguous.mass_floor, None);
         db.execute("UPDATE links SET kind='large' WHERE id=1", [])?;
         assert_eq!(link()?.mass_range_t, ambiguous.mass_range_t);
         db.execute("UPDATE links SET direction='outbound' WHERE id=1", [])?;
@@ -3601,12 +3661,12 @@ mod tests {
         )?;
         let link = || -> Api<_> { Ok(read_snapshot(&db, 1, "test".into(), 1)?.links.remove(0)) };
         assert_eq!(link()?.total_mass_t, Some(3_300_000));
-        assert_eq!(link()?.mass_floor, None);
+        assert_eq!(link()?.mass_state, "fresh");
         db.execute(
             "UPDATE links SET code='',direction='unknown' WHERE id=1",
             [],
         )?;
-        assert_eq!(link()?.mass_floor, None);
+        assert_eq!(link()?.mass_state, "fresh");
         db.execute("UPDATE passages SET mass_t=1700000 WHERE link_id=1", [])?;
         assert_eq!(link()?.mass_state, "reduced");
         db.execute("UPDATE links SET code='V753' WHERE id=1", [])?;

@@ -486,7 +486,7 @@ fn record(db: &Connection, link: i64, time: i64, event: &str) -> Api<()> {
     Ok(())
 }
 
-fn close(db: &Connection, link: i64, time: i64, reason: &str) -> Api<()> {
+pub(super) fn close(db: &Connection, link: i64, time: i64, reason: &str) -> Api<()> {
     if close_link(db, link, time, reason)? {
         let map = db.query_row("SELECT map_id FROM links WHERE id=?", [link], |r| r.get(0))?;
         archive_detached_branches(db, map, &[link])?;
