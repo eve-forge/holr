@@ -8,6 +8,12 @@ Hover over your portrait or press ↓ on it to set mass, align time, warp speed 
 
 Choose Always Hot, Always Cold or Ask for an individual ship. Ask records cold mass immediately. Confirm each detected jump or the displayed group later. One choice updates the same jump across your maps. A round trip between location samples can still be missed.
 
+To close a hole, select the connection and click Roll hole. Check the characters who take part: those online with Roller on for their ship are checked already. Set the side where everyone should end up. HOLR lists the next jumps with the pilot, direction and Cold or Hot mass, and leaves out ships too heavy for the hole. It uses only your own characters, but counts the recorded jumps of everyone. Always Hot and Always Cold limit the plan to that mass, so use Ask to let it combine both.
+
+The real capacity of a hole differs from the catalog by up to 10%. Near 50% and 10% the jump log cannot tell the state, so HOLR marks it with a question mark and asks how the hole looks in the game. Your answer wins over the log and makes the estimate more accurate. Click Closed when the hole is gone.
+
+The plan never sends a pilot out if the hole might close behind them. If your ships cannot finish it this way, HOLR shows the chance of closing or says that you need a heavy interdictor (HIC). A HIC is planned to go out with Zero-Point Mass Entanglers active and return hot.
+
 ## Empty branches
 
 Admins can enable automatic removal in Map settings. When a hole collapses from mass or expires, HOLR checks both sides. It archives the empty side only if the other has a pinned system or a tracked pilot. A branch with pilots inside stays on the map, and so does a branch you cut off by deleting the connection yourself. Offline pilots count at their last known location. Trade hubs and route destinations have no special protection. Restore the group from Deleted systems, or correct the jump mass in the audit log to restore it if the hole reopens.

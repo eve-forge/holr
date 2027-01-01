@@ -147,6 +147,14 @@ CREATE TABLE IF NOT EXISTS passages (
     configured_mass INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS link_passages ON passages(link_id, id);
+-- What pilots saw in the game. passage_id is the last recorded jump at that
+-- moment (0 if none), so correcting an earlier jump also moves the observation.
+CREATE TABLE IF NOT EXISTS mass_checks (
+    link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+    passage_id INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('fresh','reduced','critical')),
+    PRIMARY KEY (link_id, passage_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS map_node_deletions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     map_id INTEGER NOT NULL REFERENCES maps(id) ON DELETE CASCADE,

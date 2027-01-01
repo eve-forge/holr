@@ -1852,7 +1852,6 @@ mod tests {
         assert_eq!(fresh["passed_t"], 1271);
         assert_eq!(fresh["manual_count"], 0);
         assert_eq!(fresh["mass_state"], "fresh");
-        assert!(fresh["mass_floor"].is_null());
         assert_ne!(fresh["id"], 1);
         assert_eq!(fresh["signature"], "");
         assert_eq!(fresh["first_seen_at"], time - 5);

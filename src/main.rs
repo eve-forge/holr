@@ -269,6 +269,15 @@ fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/rolling.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/rolling.js"),
+                )
+            }),
+        )
+        .route(
             "/ships.js",
             get(|| async {
                 asset(
@@ -407,6 +416,10 @@ fn router(app: App) -> Router {
         .route(
             "/api/maps/{map}/links/{link}",
             patch(maps::edit_link).delete(maps::remove_link),
+        )
+        .route(
+            "/api/maps/{map}/links/{link}/collapse",
+            post(maps::collapse_link),
         )
         .route(
             "/api/maps/{map}/links/{link}/passages",

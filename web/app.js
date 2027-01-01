@@ -3,6 +3,7 @@ import { bindCamera, branchKey, branchTarget, cameraBindings, cameraDrag, camera
   detachedMembers, hideChains, placementLinks, dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
 
 import { ships } from "./ships.js";
+import { jumpLimit, jumpMasses, rollPlan } from "./rolling.js";
 import { cleanOption, cleanThemeName, computedColor, isLight, normalizeColor, optionsFor, palettes, parseTheme, readTheme,
   themeColors, themeFile, themeFileName, themeGroups, themeOptions } from "./themes.js";
 import { assumedAu, routePilot, shipValues, shipMass, shipSettings, indexHoles, routeWarnings, travelTime,
@@ -22,6 +23,8 @@ const masses = { fresh: t("Осталось не меньше 50%"), reduced: t(
 const massBadges = { fresh: t("Норма"), reduced: "Half", critical: "Verge" };
 const timeTones = { possible_expiry: "expiry", under_12h: "long", eol_1h: "expiry", expired: "expiry", eol: "eol", under_4_5h: "short",
   under_16h: "long", under_24h: "long", under_48h: "long", stable: "long", over_24h: "long" };
+// The log alone cannot tell the state. Somebody has to look at the hole.
+const massBadge = (link) => massBadges[link.mass_state] && massBadges[link.mass_state] + (link.mass?.ask ? "?" : "");
 const massTones = { critical: "critical", reduced: "normal", fresh: "fresh" };
 const choiceColors = tones => Object.fromEntries(Object.entries(tones).map(([key, tone]) => [key, "var(--choice-" + tone + ")"]));
 const timeChoiceInk = choiceColors(timeTones);
@@ -195,6 +198,8 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("Кнопка «Закрыть дыру» в панели связи открывает план роллинга: кому и с какой массой прыгать, и хватит ли ваших кораблей без HIC."),
+    t("Ёмкость дыр отличается от каталога до 10%. Если по журналу неясно, упала ли дыра в Half или Verge, HOLR спросит, а ваш ответ всегда важнее журнала."),
     t("Выделите несколько систем рамкой (Shift) и перенесите их в другую цепочку правой кнопкой мыши."),
     t("Если закрепить отрезанную систему, вся её ветка уходит из прежней цепочки в новую."),
     t("Сигнатуры можно отфильтровать по типу: например, показать только WH или только газ."),
@@ -810,6 +815,7 @@ function render() {
   loadKspace();
   loadStatics();
   renderInspector();
+  renderRolling();
   queueDraw();
 }
 
@@ -3073,7 +3079,7 @@ function renderLink(link, heading, body) {
     [link.signature, t("Сигнатура ") + link.signature],
     [wormholeTypeLabel(link), k162 && t("K162 в ") + k162],
     [lifetimes[link.lifetime], linkExpiry(link) || t("Состояние по времени"), timeChoiceInk[link.lifetime]],
-    [massBadges[link.mass_state], masses[link.mass_state], massChoiceInk[link.mass_state]],
+    [massBadge(link), link.mass?.ask ? t("Оценка по журналу. Проверьте дыру в игре.") : masses[link.mass_state], massChoiceInk[link.mass_state]],
     [sizeLabel, sizeDetail],
   ];
   const meta = elem("div", "link-inspector-facts");
@@ -3112,6 +3118,11 @@ function renderLink(link, heading, body) {
     content.append(elem("p", "", t("Загрузка…")));
   } else if (records?.data?.length) {
     content.append(passageRows(link, records.data, a, b));
+  }
+  if (canEditLink(link) && link.mass) {
+    const roll = button(t("Закрыть дыру"), "button small link-roll", () => startRolling(link));
+    roll.title = t("План прыжков, чтобы схлопнуть дыру и никого не оставить снаружи");
+    body.append(roll);
   }
   body.append(log);
 }
@@ -3940,13 +3951,14 @@ function linkDialog(link, endpoints, origin) {
   const massState = choiceGroup(conditions, "massState", t("Состояние массы"),
     { critical: "Verge", reduced: "Half", fresh: t("Норма") }, initialGate || !link ? "fresh" : link.mass_state, massChoiceInk);
   function syncMassChoices() {
-    const floor = link?.mass_floor;
+    const ask = Boolean(link?.mass?.ask);
+    const legend = massState.querySelector("legend");
+    legend.textContent = t("Состояние массы") + (ask ? t(" · проверьте в игре") : "");
+    legend.classList.toggle("variable", ask);
+    // Leave an estimate unselected, so that confirming it is also one click.
     for (const control of massState.querySelectorAll("input")) {
-      control.disabled = Boolean(floor) && (control.value === "fresh"
-        || (floor === "critical" && control.value === "reduced"));
-      describeLinkChoice(control, control.disabled
-        ? t("По журналу проходов минимум ") + massBadges[floor]
-        : massBadges[control.value] + " · " + masses[control.value]);
+      if (ask) control.checked = false;
+      describeLinkChoice(control, massBadges[control.value] + " · " + masses[control.value]);
     }
   }
   syncMassChoices();
@@ -3976,7 +3988,6 @@ function linkDialog(link, endpoints, origin) {
     const next = linkById(link.id);
     if (!next) return closeContextMenu();
     link = next;
-    syncMassChoices();
     initialGate = link.kind === "gate";
     initialCode = initialGate ? "" : wormholeCode(link.code);
     sizeTouched = false;
@@ -3987,6 +3998,7 @@ function linkDialog(link, endpoints, origin) {
     for (const control of form.querySelectorAll('input[type="radio"]')) {
       control.checked = control.value === values[control.name];
     }
+    syncMassChoices();
     saveMass.ariaPressed = String(link.save_mass);
     refreshOptions();
   }
@@ -4914,11 +4926,201 @@ function showRolling() {
 }
 enablePanelDrag(rollingDialog, rollingDialog.querySelector(".dialog-heading"));
 rollingResume.addEventListener("click", showRolling);
+$("rolling-stop").addEventListener("click", stopRolling);
 $("rolling-fold").addEventListener("click", () => rollingDialog.close());
+
+// The operation survives a reload. Roller marks belong to this browser and
+// default to the Roller setting of the current ship.
+const rollStorage = (name) => "holr." + name + "." + state.me.user.id;
+let rollLog = null;
+let rollKey;
+
+function readRoll(name) {
+  try { return JSON.parse(localStorage.getItem(rollStorage(name))); } catch { return null; }
+}
+
+function startRolling(link) {
+  const mine = (id) => myCharacters().filter(pilot => pilotStatus(pilot) === "online" && pilot.system_id === id).length;
+  const a = nodeById(link.a), b = nodeById(link.b);
+  const balance = mine(a.id) - mine(b.id) || (a.status === "home") - (b.status === "home") || b.ordinal - a.ordinal;
+  const current = readRoll("roll");
+  if (current?.map !== state.mapId || current.link !== link.id) {
+    localStorage.setItem(rollStorage("roll"), JSON.stringify({ map: state.mapId, link: link.id, home: balance >= 0 ? a.id : b.id }));
+  }
+  renderRolling();
+  showRolling();
+}
+
+function stopRolling() {
+  localStorage.removeItem(rollStorage("roll"));
+  renderRolling();
+}
+
+function rollLink() {
+  const roll = readRoll("roll");
+  if (!roll || roll.map !== state.mapId || !state.map) return null;
+  const link = linkById(roll.link);
+  if (link && link.kind !== "gate" && canEditLink(link)) return { link, home: roll.home === link.b ? link.b : link.a };
+  localStorage.removeItem(rollStorage("roll"));
+  if (!link) notify(t("Дыра закрыта"));
+  return null;
+}
+
+function loadRollLog(link) {
+  const key = [state.mapId, link.id, link.count, link.passed_t].join(":");
+  if (rollLog?.key === key) return;
+  rollLog = { key, data: rollLog?.link === link.id ? rollLog.data : [], link: link.id };
+  if (!link.count) return;
+  api(mapUrl("/links/" + link.id + "/passages"), { signal: AbortSignal.timeout(12000) }).then(({ body }) => {
+    if (rollLog.key !== key) return;
+    rollLog.data = body;
+    renderRolling();
+  }).catch(() => { if (rollLog.key === key) rollLog.key = null; });
+}
+
+const rollModes = { light: "HIC", cold: "Cold", hot: "Hot" };
+
+function renderRollOperation(pending) {
+  const box = $("rolling-op");
+  const active = rollLink();
+  box.hidden = !active;
+  if (!active) {
+    rollKey = null;
+    box.replaceChildren();
+    return null;
+  }
+  const { link, home } = active;
+  loadRollLog(link);
+  const far = home === link.a ? link.b : link.a;
+  const marks = readRoll("rollers") || {};
+  const limit = jumpLimit(link);
+  const waiting = pending.some(jump => jump.links?.includes(link.id));
+  const pilots = myCharacters().filter(pilot => pilotStatus(pilot) === "online").map(pilot => {
+    const settings = shipSettings(state.me.ships, pilot);
+    return {
+      id: pilot.id, name: pilot.name, system: pilot.system_id, type: pilot.ship_type_id,
+      ship: pilot.ship || shipById.get(pilot.ship_type_id)?.name,
+      roller: marks[pilot.id] ?? Boolean(settings?.roller_mode && settings.roller_mode !== "off"),
+      configured: Boolean(settings), out: pilot.system_id === far,
+      masses: jumpMasses(pilot.ship_type_id, settings, shipById.get(pilot.ship_type_id)?.mass_t),
+      last: rollLog.data.find(jump => jump.character_name === pilot.name)?.observed_at || 0,
+    };
+  });
+  const key = JSON.stringify([state.mapId, link.id, link.a, link.b, systemName(link.a), systemName(link.b), link.code,
+    link.inferred_code, link.mass_state, link.mass, limit, home, waiting, pilots]);
+  if (key === rollKey) return active;
+  rollKey = key;
+  const focus = box.contains(document.activeElement) && document.activeElement.dataset.focus;
+  box.replaceChildren();
+
+  const setup = elem("div", "roll-column"), plan = elem("div", "roll-column");
+  box.append(setup, plan);
+  const limitText = Number.isFinite(limit) && compactTonnes(limit) + t(" за проход");
+  const left = link.mass && link.mass.capacity_t.map(total => Math.max(0, total - link.mass.used_t));
+  setup.append(elem("div", "source", [wormholeTypeLabel(link), limitText,
+    left && t("осталось ") + compactTonnes(left[0]) + "–" + compactTonnes(left[1])].filter(Boolean).join(" · ")));
+
+  const ask = link.mass?.ask;
+  const act = (request) => runAction(async () => {
+    await request();
+    await refreshAfterEdit();
+  });
+  const look = choiceGroup(setup, "rollState", ask ? t("Как дыра выглядит сейчас?") : t("Состояние массы"),
+    { fresh: t("Норма"), reduced: "Half", critical: "Verge", closed: t("Закрылась") }, ask ? "" : link.mass_state,
+    { ...massChoiceInk });
+  look.querySelector("legend").classList.toggle("variable", Boolean(ask));
+  look.addEventListener("change", ({ target }) => {
+    rollKey = null;
+    const path = mapUrl("/links/" + link.id);
+    act(target.value === "closed" ? () => api(path + "/collapse", { method: "POST" })
+      : () => api(path, { method: "PATCH", body: { mass_state: target.value } }));
+  });
+  choiceGroup(setup, "rollHome", t("Остаёмся в"), { [link.a]: systemName(link.a), [link.b]: systemName(link.b) }, String(home))
+    .addEventListener("change", ({ target }) => {
+      localStorage.setItem(rollStorage("roll"), JSON.stringify({ map: state.mapId, link: link.id, home: Number(target.value) }));
+      renderRolling();
+    });
+
+  const roster = elem("fieldset", "link-choices roll-pilots");
+  roster.append(elem("legend", "", t("Роллеры онлайн · ") + pilots.filter(pilot => pilot.roller).length + "/" + pilots.length));
+  for (const pilot of pilots) {
+    const entry = elem("div", "roll-pilot");
+    const label = elem("label", "tracking-toggle");
+    const mark = input("", { type: "checkbox", checked: pilot.roller });
+    mark.dataset.focus = "roller-" + pilot.id;
+    mark.addEventListener("change", () => {
+      localStorage.setItem(rollStorage("rollers"), JSON.stringify({ ...readRoll("rollers"), [pilot.id]: mark.checked }));
+      renderRolling();
+    });
+    const name = elem("span", "truncate", pilot.name);
+    name.title = pilot.name;
+    label.append(mark, name);
+    const fits = pilot.masses.filter(({ mass }) => mass <= limit);
+    const weight = fits.length || !pilot.masses.length
+      ? fits.filter(({ mode }) => mode !== "light").map(({ mass }) => compactTonnes(mass)).join(" / ") || rollModes[fits[0]?.mode] || "?"
+      : t("не пролезет");
+    const ship = button([pilot.ship, weight].filter(Boolean).join(" · "), "roll-ship truncate", () => showShip(pilot.id, true));
+    ship.classList.toggle("warning", pilot.masses.length > 0 && !fits.length);
+    ship.title = ship.textContent + (pilot.configured ? "" : t(" · Масса корпуса")) + t(" · Настроить корабль");
+    const place = elem("span", "source truncate", pilot.system === home ? "" : pilot.out ? t("снаружи") : systemName(pilot.system) || "?");
+    entry.append(label, ship, place);
+    roster.append(entry);
+  }
+  if (!pilots.length) roster.append(elem("p", "dialog-note", t("Никого из ваших персонажей нет в игре.")));
+  setup.append(roster);
+
+  renderRollPlan(plan, { link, limit, waiting, ask, pilots: pilots.filter(pilot => pilot.roller) });
+  if (focus) box.querySelector('[data-focus="' + focus + '"]')?.focus({ preventScroll: true });
+  return active;
+}
+
+function renderRollPlan(plan, { link, limit, waiting, ask, pilots }) {
+  plan.append(elem("h3", "", t("Следующие прыжки")));
+  const say = (text, warning) => plan.append(elem("p", "dialog-note" + (warning ? " warning" : ""), text));
+  if (!link.mass) return say(t("Укажите тип дыры, чтобы рассчитать прыжки."), true);
+  if (waiting) return say(t("Сначала подтвердите Cold или Hot для прыжков ниже."), true);
+  if (ask) return say(t("Посмотрите на дыру в игре и отметьте её состояние. От него зависит план."), true);
+  if (!pilots.length) return say(t("Отметьте персонажей, которые закрывают дыру."));
+  const { steps, chance, jumps, stranded } = rollPlan(pilots, { ...link.mass, limit });
+  const byId = new Map(pilots.map(pilot => [pilot.id, pilot]));
+  const list = elem("ol", "roll-steps");
+  for (const step of steps) {
+    const pilot = byId.get(step.id);
+    const row = elem("li");
+    const arrow = elem("span", "link-passage-direction", step.outbound ? "→" : "←");
+    arrow.title = step.outbound ? t("Наружу") : t("Домой");
+    arrow.setAttribute("role", "img");
+    arrow.setAttribute("aria-label", arrow.title);
+    const mode = elem("b", "roll-" + step.mode, rollModes[step.mode] + (step.mode === "light" ? "" : " " + compactTonnes(step.mass)));
+    if (step.mode === "light") mode.title = t("С включёнными Zero-Point Mass Entangler");
+    row.append(arrow, elem("span", "truncate", pilot.name), elem("span", "truncate source", pilot.ship || ""), mode);
+    list.append(row);
+  }
+  if (steps.length) plan.append(list);
+  if (stranded) return say(t("Дыра может закрыться раньше, чем вернутся все. Первым идёт самый лёгкий."), true);
+  const percent = Math.round(chance * 100);
+  if (!steps.length) return say(t("Этими кораблями дыру безопасно не закрыть. Нужен хеви-диктор (HIC)."), true);
+  if (chance === null || !Number.isFinite(jumps)) return;
+  say(t("Осталось прыжков: ≈") + Math.max(steps.length, Math.round(jumps)));
+  if (percent < 95) say(t("Шанс закрыть этими кораблями: ") + percent + t("%. Иначе понадобится хеви-диктор (HIC)."), true);
+}
 
 function renderRolling() {
   const panel = $("rolling-jumps");
   const pending = state.me.rolling || [];
+  const operation = renderRollOperation(pending);
+  const title = operation ? "Rolling · " + systemName(operation.link.a) + " ↔ " + systemName(operation.link.b)
+    : "Rolling · " + pending.length;
+  $("rolling-heading").textContent = title;
+  rollingResume.textContent = pending.length ? "Rolling · " + pending.length : "Rolling";
+  rollingResume.hidden = !pending.length && !operation;
+  $("rolling-note").hidden = !pending.length;
+  $("rolling-stop").hidden = !operation;
+  rollingDialog.classList.toggle("has-jumps", pending.length > 0);
+  if (rollingResume.hidden && rollingDialog.open) {
+    rollingDialog.close();
+    resetDialogPosition(rollingDialog);
+  }
   const pilots = new Map(state.me.characters.map(pilot => [pilot.id, pilot]));
   const statuses = pending.map(jump => pilotStatus(pilots.get(jump.character_id) || {}));
   const key = JSON.stringify([pending, statuses]);
@@ -4926,15 +5128,11 @@ function renderRolling() {
   rollingKey = key;
   const newJump = pending.some(jump => !rollingIds.has(jump.id));
   rollingIds = new Set(pending.map(jump => jump.id));
-  rollingResume.hidden = !pending.length;
   rollingError.hidden = true;
   if (!pending.length) {
-    rollingDialog.close();
-    resetDialogPosition(rollingDialog);
     panel.replaceChildren();
     return;
   }
-  $("rolling-heading").textContent = rollingResume.textContent = "Rolling · " + pending.length;
   const scroll = panel.querySelector(".rolling-list")?.scrollTop || 0;
   const list = elem("ol", "map-pilot-list rolling-list");
   panel.replaceChildren(list);
@@ -6352,7 +6550,7 @@ function edgeTitle(link) {
   const k162 = marked >= 0 && end(marked === 0 ? link.a : link.b);
   const origin = marked >= 0 && end(marked === 0 ? link.b : link.a);
   const time = lifetimes[link.lifetime];
-  const mass = massBadges[link.mass_state];
+  const mass = massBadge(link);
   return [origin ? (type || t("ИЗ")) + " · " + origin : pair, !origin && type, link.signature, k162 && "K162 · " + k162, shipSizeChoices[linkShipSize(link)],
     link.auto_size && t("размер подобран автоматически"), link.max_jump_t && formatTonnes(link.max_jump_t) + t(" за проход"), time && t("Время ") + time, linkExpiry(link),
     link.mass_range_t && massRangeLabel(link.mass_range_t), mass && t("Масса ") + mass, link.save_mass && t("Save Mass · беречь массу")].filter(Boolean).join(" · ") || t("Червоточина");
@@ -6472,7 +6670,7 @@ function drawLinkBadge(segment, fontSize, segments) {
   const label = size === "large" ? "" : shipSizeChoices[size];
   const shortTime = eolTimes[link.lifetime];
   const time = link.lifetime === "possible_expiry" ? "EOL?" : (shortTime || link.lifetime === "expired") && lifetimes[link.lifetime];
-  const mass = link.mass_state !== "fresh" && massBadges[link.mass_state];
+  const mass = link.mass_state !== "fresh" && massBadge(link);
   const uncertain = link.mass_range_t || variableTime(link.lifetime_window);
   if (!link.save_mass && !label && !time && !mass && !uncertain) return;
   const marked = k162End(link);
