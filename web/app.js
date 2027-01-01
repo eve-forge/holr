@@ -3,6 +3,7 @@ import { bindCamera, branchKey, branchTarget, cameraBindings, cameraDrag, camera
   detachedMembers, hideChains, placementLinks, dragScene, edgeIndicator, manualGrid, manualLayout, manualTarget, inlineBadgeBox, linkWarningBox, maxPitch, minPitch, orbitAngles, portCallout, projectLayout, radialLayout, recentKillCount, scanSignatures, selectSignature, signatureAge, systemLabel, tau, transitionScene, treeLayout, visibleEdge, zoomAt } from "./layout.js";
 
 import { ships } from "./ships.js";
+import { canJumpFrom, canJumpTo, isJumpFreighter, jumpSettings, jumpShips, jumpUrl } from "./jump.js";
 import { cleanOption, cleanThemeName, computedColor, isLight, normalizeColor, optionsFor, palettes, parseTheme, readTheme,
   themeColors, themeFile, themeFileName, themeGroups, themeOptions } from "./themes.js";
 import { assumedAu, routePilot, shipValues, shipMass, shipSettings, indexHoles, routeWarnings, travelTime,
@@ -195,6 +196,7 @@ releaseNotes.setAttribute("aria-label", t("Что нового") + " · HOLR " +
 releaseNotes.addEventListener("click", () => {
   const list = elem("ul", "release-list");
   for (const note of [
+    t("Jump planner в верхней панели и в меню системы открывает маршрут прыжков на Dotlan с вашим кораблём и навыками."),
     t("Выделите несколько систем рамкой (Shift) и перенесите их в другую цепочку правой кнопкой мыши."),
     t("Если закрепить отрезанную систему, вся её ветка уходит из прежней цепочки в новую."),
     t("Сигнатуры можно отфильтровать по типу: например, показать только WH или только газ."),
@@ -1308,9 +1310,9 @@ function highlightMatch(element, text, query) {
   return element;
 }
 
-function autocomplete(control, { local, remote, exclude, pilot = false, ship = false }) {
+function autocomplete(control, { local, remote, exclude, accept, pilot = false, ship = false }) {
   const list = elem("div", "suggestions");
-  list.id = "dialog-suggestions";
+  list.id = "dialog-suggestions-" + document.querySelectorAll("#dialog .suggestions").length;
   list.hidden = true;
   list.setAttribute("role", "listbox");
   control.form.after(list);
@@ -1359,7 +1361,7 @@ function autocomplete(control, { local, remote, exclude, pilot = false, ship = f
     const matches = [[], [], []];
     const seen = new Set();
     for (const item of entries) {
-      if (item.id === exclude || seen.has(item.id)) continue;
+      if (item.id === exclude || seen.has(item.id) || (accept && !accept(item))) continue;
       seen.add(item.id);
       const rank = matchRank(query, item.name, item.label, item.id);
       matches[rank]?.push(item);
@@ -1439,8 +1441,8 @@ function autocomplete(control, { local, remote, exclude, pilot = false, ship = f
   });
 }
 
-function systemSuggestions(control, exclude) {
-  autocomplete(control, { local: () => state.map.nodes, remote: searchSystems, exclude });
+function systemSuggestions(control, exclude, accept) {
+  autocomplete(control, { local: () => state.map.nodes, remote: searchSystems, exclude, accept });
 }
 
 async function resolveSystem(value, local = []) {
@@ -2177,6 +2179,75 @@ function destinationDialog(common) {
   systemSuggestions(control, state.routeOrigin);
   finish();
   control.focus();
+}
+
+// DOTLAN builds the route itself, so the planner only collects what its link needs.
+function jumpPlannerDialog({ from, to } = {}) {
+  const storage = "holr.jump." + state.me.user.id;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(storage)); } catch { /* Use the defaults. */ }
+  const settings = jumpSettings(saved);
+  const box = openDialog("Jump planner");
+  const { form, finish } = dialogForm(box, t("Открыть в Dotlan"), async () => {
+    const [start, end] = await Promise.all([source, target].map(control => resolveSystem(control.value, state.map.nodes)));
+    if (!canJumpFrom(start)) throw new Error(start.name + t(" — отсюда прыгнуть нельзя: нужен хайсек, лоусек или нульсек."));
+    if (!canJumpTo(end)) throw new Error(end.name + t(" — сюда прыгнуть нельзя: нужен лоусек или нульсек."));
+    if (start.id === end.id) throw new Error(t("Выберите систему назначения."));
+    window.open(jumpUrl(settings, start.name, end.name), "_blank", "noopener,noreferrer");
+  });
+  form.classList.add("jump-form");
+  const systemInput = value => input(value ?? "", { required: true, maxLength: 64 });
+  const route = elem("div", "jump-route");
+  form.append(route);
+  const source = field(route, t("Откуда"), systemInput(from));
+  const swap = button("⇄", "icon-button", () => {
+    [source.value, target.value] = [target.value, source.value];
+  });
+  swap.title = t("Поменять местами");
+  swap.setAttribute("aria-label", swap.title);
+  route.append(swap);
+  const target = field(route, t("Куда"), systemInput(to));
+  systemSuggestions(source, undefined, canJumpFrom);
+  systemSuggestions(target, undefined, canJumpTo);
+
+  const save = (key, value) => {
+    settings[key] = value;
+    localStorage.setItem(storage, JSON.stringify(settings));
+  };
+  const skills = elem("div", "jump-skills");
+  const ship = elem("select");
+  for (const [group, names] of Object.entries(jumpShips)) {
+    const options = elem("optgroup");
+    options.label = group;
+    options.append(...names.map(name => option(name, name)));
+    ship.append(options);
+  }
+  ship.value = settings.ship;
+  field(form, t("Корабль"), ship);
+  form.append(skills);
+  for (const [key, name] of [["jdc", "Jump Drive Calibration"], ["jfc", "Jump Fuel Conservation"], ["jf", "Jump Freighters"]]) {
+    const level = field(skills, name, choose(Object.fromEntries([0, 1, 2, 3, 4, 5].map(n => [n, n])), settings[key]));
+    level.addEventListener("change", () => save(key, Number(level.value)));
+  }
+  // The last skill only matters for jump freighters.
+  const freighter = skills.lastElementChild;
+  freighter.hidden = !isJumpFreighter(settings.ship);
+  ship.addEventListener("change", () => {
+    save("ship", ship.value);
+    freighter.hidden = !isJumpFreighter(ship.value);
+  });
+  const flags = elem("div", "jump-flags");
+  for (const [key, name] of [["stations", t("Через системы со станциями")], ["incursions", t("Избегать вторжений")]]) {
+    const mark = input("", { type: "checkbox", checked: settings[key] });
+    const label = elem("label", "tracking-toggle");
+    label.title = t("Без галочки Dotlan может применить настройку, сохранённую на его сайте.");
+    label.append(mark, name);
+    mark.addEventListener("change", () => save(key, mark.checked));
+    flags.append(label);
+  }
+  form.append(flags);
+  finish();
+  (from ? target : source).focus();
 }
 
 function section(title, side) {
@@ -7590,6 +7661,14 @@ function buildSystemContextMenu(menu, node) {
     const label = kspace ? t("Задать маршрут в EVE") : t("Задать назначение");
     menu.append(submenuItem(label, "⚑", () => waypointChoices(node), "var(--cyan)"));
   }
+  if (canJumpTo(node)) {
+    menu.append(submenuItem("Jump planner", "⤳", () => [
+      contextAction(t("Отсюда"), () => jumpPlannerDialog({ from: node.name }), "↗"),
+      contextAction(t("Сюда"), () => jumpPlannerDialog({ to: node.name }), "↘"),
+    ]));
+  } else if (canJumpFrom(node)) {
+    menu.append(contextAction("Jump planner", () => jumpPlannerDialog({ from: node.name }), "⤳"));
+  }
   if (node.pinned && state.chainLayout === "manual") {
     menu.append(submenuItem(t("Разложить цепочку"), "⑂", () => chainTreeChoices(node.id)));
   }
@@ -8257,6 +8336,7 @@ $("access-button").addEventListener("click", accessDialog);
 $("account-button").addEventListener("click", () => accountDialog());
 $("empty-action").addEventListener("click", () => state.map ? nodeDialog() : createMapDialog());
 $("new-common").addEventListener("click", () => destinationDialog(true));
+$("jump-planner").addEventListener("click", () => jumpPlannerDialog());
 $("new-destination").addEventListener("click", () => destinationDialog(false));
 for (const filter of [$("route-category"), $("route-band")]) {
   filter.addEventListener("change", () => {

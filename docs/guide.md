@@ -8,6 +8,10 @@ Hover over your portrait or press ↓ on it to set mass, align time, warp speed 
 
 Choose Always Hot, Always Cold or Ask for an individual ship. Ask records cold mass immediately. Confirm each detected jump or the displayed group later. One choice updates the same jump across your maps. A round trip between location samples can still be missed.
 
+## Jump planner
+
+Click Jump planner in the top bar, or right-click a K-space system and choose it there to fill in one end. Pick the systems, ship and skill levels, and HOLR opens the route in Dotlan in a new tab. The ship and skills are saved in this browser. You can start from high security space, but the destination must be in low or null security space.
+
 ## Empty branches
 
 Admins can enable automatic removal in Map settings. When a hole collapses from mass or expires, HOLR checks both sides. It archives the empty side only if the other has a pinned system or a tracked pilot. A branch with pilots inside stays on the map, and so does a branch you cut off by deleting the connection yourself. Offline pilots count at their last known location. Trade hubs and route destinations have no special protection. Restore the group from Deleted systems, or correct the jump mass in the audit log to restore it if the hole reopens.
