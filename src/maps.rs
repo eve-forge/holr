@@ -1320,11 +1320,20 @@ pub async fn add_node(
     .await
 }
 
+// A rediscovered system starts without its old label. Undoing a deletion
+// goes through restore_batch and keeps it.
 fn restore_node(db: &Connection, map: i64, system: i64) -> Api<bool> {
-    Ok(db.execute(
+    let restored = db.execute(
         "UPDATE map_node_deletion_items SET restored_at=? WHERE map_id=? AND system_id=? AND restored_at IS NULL",
         (now(), map, system),
-    )? > 0)
+    )? > 0;
+    if restored {
+        db.execute(
+            "UPDATE nodes SET custom_label='' WHERE map_id=? AND system_id=? AND custom_label<>''",
+            (map, system),
+        )?;
+    }
+    Ok(restored)
 }
 
 fn ensure_node(db: &Connection, map: i64, system: &System) -> Api<()> {
@@ -2974,6 +2983,51 @@ mod tests {
         .save_fields(&db, 1, system.id)?;
         ensure_node(&db, 1, &system)?;
         assert_eq!(fields(1)?, ("".into(), "".into(), "none".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn rediscovery_clears_the_label_but_undo_keeps_it() -> Api<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        seed_demo(&mut db)?;
+        crate::live::Hub::install(&db)?;
+        let system: i64 = db.query_row(
+            "SELECT system_id FROM nodes WHERE map_id=1 LIMIT 1",
+            [],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "UPDATE nodes SET custom_label='223',description='Note' WHERE map_id=1 AND system_id=?",
+            [system],
+        )?;
+        let remove = |deletion: i64| -> Api<()> {
+            db.execute(
+                "INSERT INTO map_node_deletions(id,map_id,deleted_at) VALUES(?,1,1)",
+                [deletion],
+            )?;
+            db.execute(
+                "INSERT INTO map_node_deletion_items(deletion_id,map_id,system_id,ordinal) VALUES(?,1,?,1)",
+                [deletion, system],
+            )?;
+            Ok(())
+        };
+        let fields = || -> Api<(String, String)> {
+            Ok(db.query_row(
+                "SELECT custom_label,description FROM visible_nodes WHERE map_id=1 AND system_id=?",
+                [system],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        };
+        remove(1001)?;
+        assert_eq!(restore_batch(&db, 1, 1001)?.0, 1);
+        assert_eq!(fields()?, ("223".into(), "Note".into()));
+        // A visible system is not rediscovered, so its label stays.
+        assert!(!restore_node(&db, 1, system)?);
+        assert_eq!(fields()?, ("223".into(), "Note".into()));
+        remove(1002)?;
+        assert!(restore_node(&db, 1, system)?);
+        assert_eq!(fields()?, ("".into(), "Note".into()));
         Ok(())
     }
 
